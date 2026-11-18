@@ -32,7 +32,7 @@ import {
   withReplan,
   type EtaInput,
 } from '../hooks/eta'
-import { capitalize, countdownLabel, etaLabels, etaRange, etaValue, fitLabel, isGrowing, planNote, shownMs } from '../hooks/frames'
+import { accuracyLine, capitalize, countdownLabel, etaLabels, etaRange, etaValue, fitLabel, isGrowing, planNote, shownMs } from '../hooks/frames'
 import { planChange } from '../hooks/report'
 import type { CallRecord, Detail, StepRecord, Task, WorkItem } from '../types'
 
@@ -355,7 +355,7 @@ test('the first estimate keeps what it said before calibration, when the look ca
   const shown = { ms: 160_000, lowMs: 80_000, highMs: 320_000 }
   const raw = { ms: 80_000, lowMs: 40_000, highMs: 160_000 }
   const one = tickEta(freshEta(NOW), { estimate: shown, raw, items: [], source: 'progress' }, NOW + 10_000)
-  expect(one.first).toEqual({ atMs: 10_000, ...shown, source: 'progress', raw })
+  expect(one.first).toEqual({ atMs: 10_000, ...shown, source: 'progress', items: 0, raw })
   expect(one.last, 'the bar and label follow the calibrated one').toEqual(shown)
   expect('raw' in (tickEta(freshEta(NOW), { estimate: shown, items: [], source: 'progress' }, NOW + 10_000).first ?? {})).toBe(false)
 })
@@ -363,7 +363,7 @@ test('the first estimate keeps what it said before calibration, when the look ca
 test('each look keeps the estimate, notes the first, moves the bar on, and marks a growing one', () => {
   const out = (ms: number | null) => ({ estimate: ms === null ? null : { ms, lowMs: ms / 2, highMs: ms * 2 }, items: [], source: 'progress' as const })
   const one = tickEta(freshEta(NOW), out(80_000), NOW + 10_000)
-  expect(one.first).toEqual({ atMs: 10_000, ms: 80_000, lowMs: 40_000, highMs: 160_000, source: 'progress' })
+  expect(one.first).toEqual({ atMs: 10_000, ms: 80_000, lowMs: 40_000, highMs: 160_000, source: 'progress', items: 0 })
   expect(Math.round((one.fill ?? 0) * 1000)).toBe(111)
   expect(one.shownMs).toBe(80_000)
   const two = tickEta(one, out(79_000), NOW + 11_000)
@@ -402,6 +402,42 @@ test('with no estimate a plan change waits for one; at the first estimate there 
   expect(lost.fill).toBe(first.fill)
   const back = tickEta(lost, out(90_000), NOW + 32_000)
   expect(back.rebase?.change).toEqual({ added: 1, dropped: 0 })
+})
+
+test('plan changes after the first estimate are tallied, with the estimate the last one led to and when it came', () => {
+  const out = (ms: number, n: number) => ({
+    estimate: { ms, lowMs: ms / 2, highMs: ms * 2 },
+    items: Array.from({ length: n }, (_, i) => ({ key: `work-${i}`, ms: ms / n })),
+    source: 'progress' as const,
+  })
+  const first = tickEta(withReplan(freshEta(NOW), { added: 1, dropped: 0 }), out(30_000, 3), NOW + 30_000)
+  expect(first.first?.items, 'how many items the first estimate was for').toBe(3)
+  expect(first.replanned, 'a change the first estimate already covers').toBeUndefined()
+  const grown = tickEta(withReplan(first, { added: 3, dropped: 0 }), out(120_000, 6), NOW + 31_000)
+  expect(grown.replanned).toEqual({ count: 1, added: 3, dropped: 0, atMs: 31_000, ms: 120_000, lowMs: 60_000, highMs: 240_000 })
+  const steady = tickEta(grown, out(100_000, 6), NOW + 40_000)
+  expect(steady.replanned, 'a look with no change keeps it').toEqual(grown.replanned)
+  const lost = tickEta(withReplan(steady, { added: 0, dropped: 2 }), { estimate: null, items: [], source: null }, NOW + 41_000)
+  expect(lost.replanned?.count, 'a change waits for an estimate').toBe(1)
+  const back = tickEta(lost, out(50_000, 3), NOW + 42_000)
+  expect(back.replanned).toEqual({ count: 2, added: 3, dropped: 2, atMs: 42_000, ms: 50_000, lowMs: 25_000, highMs: 100_000 })
+  expect(back.first?.items, 'the first stays the first').toBe(3)
+})
+
+test("the summary's ⏱ line: the first estimate and the time taken; after re-plans, what the first was for, what changed, and the last estimate", () => {
+  const base = { atMs: 10_000, estimatedMs: 110_000, lowMs: 50_000, highMs: 200_000, tookMs: 1_010_000 }
+  expect(accuracyLine(base)).toBe('⏱ estimated ~2m (1–4m) · took 17m 00s')
+  expect(accuracyLine({ ...base, items: 3, source: 'progress' }), 'no re-plan: as it always read').toBe('⏱ estimated ~2m (1–4m) · took 17m 00s')
+  const replanned = { count: 2, added: 7, dropped: 1, atMs: 780_000, ms: 240_000, lowMs: 180_000, highMs: 360_000 }
+  expect(accuracyLine({ ...base, items: 3, source: 'progress', replanned })).toBe(
+    '⏱ estimated ~2m (1–4m) for 3 items · took 17m 00s · re-planned 2× (+7 −1) → ~4m left at 13m 00s',
+  )
+  expect(accuracyLine({ ...base, items: 1, source: 'tasks', replanned: { ...replanned, count: 1, dropped: 0 } })).toBe(
+    '⏱ estimated ~2m (1–4m) for 1 task · took 17m 00s · re-planned (+7) → ~4m left at 13m 00s',
+  )
+  expect(accuracyLine({ ...base, replanned: { ...replanned, added: 0, ms: 5_000 } }), 'no item count kept, a late re-plan').toBe(
+    '⏱ estimated ~2m (1–4m) · took 17m 00s · re-planned 2× (−1) → a few seconds left at 13m 00s',
+  )
 })
 
 test(`with no plan change the bar jumps only once it drifts more than ${DRIFT * 100} points from the share done`, () => {

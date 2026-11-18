@@ -22,6 +22,7 @@ import {
 } from './details'
 import {
   ACCENT,
+  accuracyLine,
   DONE,
   FAIL,
   WARN,
@@ -32,7 +33,6 @@ import {
   CHANGE_MS,
   changeSpan,
   countdownLabel,
-  etaRange,
   etaValue,
   hex,
   isGrowing,
@@ -1013,7 +1013,18 @@ export const register: Register = (on, options) => {
     // The first estimate against what followed, for a turn that answered with nothing left running.
     const first = e.reason === 'answer' && waiting === 0 ? (eta?.first ?? null) : null
     const verdict =
-      first === null ? null : { atMs: first.atMs, estimatedMs: first.ms, lowMs: first.lowMs, highMs: first.highMs, tookMs: Math.max(0, e.durationMs - first.atMs) }
+      first === null
+        ? null
+        : {
+            atMs: first.atMs,
+            estimatedMs: first.ms,
+            lowMs: first.lowMs,
+            highMs: first.highMs,
+            tookMs: Math.max(0, e.durationMs - first.atMs),
+            source: first.source,
+            ...(first.items === undefined ? {} : { items: first.items }),
+            ...(eta?.replanned === undefined ? {} : { replanned: eta.replanned }),
+          }
     if (l !== null) {
       const usage = e.usage
       const tokensIn = Math.max(l.tokensIn, usage ? usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens : 0)
@@ -1617,10 +1628,10 @@ export const register: Register = (on, options) => {
             {sum.topTools.map(([tool, n]) => `${tool} ${n}`).join('  ')}
           </Text>
         )}
-        {/* The whole turn's time, as the first estimate put it and as it went: the time before that estimate counts on both sides. */}
+        {/* The whole turn's time, as the first estimate put it and as it went, and after re-plans what changed and the last estimate. */}
         {sum.eta !== undefined && (
           <Text key="eta" dimColor wrap="truncate-end">
-            {`⏱ estimated ${etaValue(sum.eta.atMs + sum.eta.estimatedMs)}${etaRange({ ms: sum.eta.atMs + sum.eta.estimatedMs, lowMs: sum.eta.atMs + sum.eta.lowMs, highMs: sum.eta.atMs + sum.eta.highMs }) ?? ''} · took ${duration(sum.eta.atMs + sum.eta.tookMs)}`}
+            {accuracyLine(sum.eta)}
           </Text>
         )}
         {/* After one turn the session's totals are that turn's. */}

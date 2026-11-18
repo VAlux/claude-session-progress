@@ -501,6 +501,18 @@ test('the summary compares the turn\'s time as first estimated with the time it 
   expect(has(await seen($, 'terminal', false), /^⏱ estimated ~1m 30s · took 1m 15s$/)).toBe(true)
 })
 
+test('after a re-plan the summary also says what the first estimate was for, what was added, and the last estimate', async ($, on) => {
+  const { clock } = await pacedTurn($, on)
+  await report($, { left: [MS.m, MS.s] })
+  await clock.advance(30_000)
+  await report($, { left: [MS.m, MS.s, MS.l, { do: 'document it', size: 's' }] })
+  await clock.advance(60_000)
+  await $.turn.complete(done('t1', 105_000))
+  await clock.advance(2_000)
+  const shown = await seen($, 'terminal', false)
+  expect(has(shown, /^⏱ estimated ~1m 30s for 2 items · took 1m 45s · re-planned \(\+2\) → (~[^·]+|a few seconds) left at 40s$/)).toBe(true)
+})
+
 /** `n` past turns first estimated at 1m (40 s–1m 30s), before calibration existed, that each took 2m. */
 const logged = (n: number, row: Record<string, unknown> = {}) =>
   Array.from({ length: n }, (_, i) => ({ at: i, firstAtMs: 10_000, estimatedMs: 60_000, lowMs: 40_000, highMs: 90_000, tookMs: 120_000, source: 'progress', ...row }))

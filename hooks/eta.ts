@@ -350,7 +350,15 @@ export function tickEta(eta: EtaTurn, out: EtaOutput, now: number): EtaTurn {
     eta.first ??
     (last === null || out.source === null
       ? null
-      : { atMs: Math.max(0, elapsed), ms: last.ms, lowMs: last.lowMs, highMs: last.highMs, source: out.source, ...(out.raw ? { raw: out.raw } : {}) })
+      : {
+          atMs: Math.max(0, elapsed),
+          ms: last.ms,
+          lowMs: last.lowMs,
+          highMs: last.highMs,
+          source: out.source,
+          items: out.items.length,
+          ...(out.raw ? { raw: out.raw } : {}),
+        })
   const share = last === null ? null : startFill(elapsed, last.ms)
   const moved = last === null ? eta.fill : eta.fill === null ? share : advanceFill(eta.fill, now - eta.lastTickAt, last.ms)
   const change = eta.replan ?? null
@@ -360,6 +368,20 @@ export function tickEta(eta: EtaTurn, out: EtaOutput, now: number): EtaTurn {
   const shown = last === null ? null : shownMs(last.ms)
   const grew = shown !== null && eta.shownMs !== null && shown > eta.shownMs
   const lastRaw = out.raw === undefined ? last : out.raw
+  // A change taken with an estimate after the first is a re-plan; one the first estimate already covers is not.
+  const was = eta.replanned
+  const replanned =
+    change !== null && last !== null && eta.first !== null
+      ? {
+          count: (was?.count ?? 0) + 1,
+          added: (was?.added ?? 0) + change.added,
+          dropped: (was?.dropped ?? 0) + change.dropped,
+          atMs: Math.max(0, elapsed),
+          ms: last.ms,
+          lowMs: last.lowMs,
+          highMs: last.highMs,
+        }
+      : was
   const { replan, ...rest } = eta
   return {
     ...rest,
@@ -374,5 +396,6 @@ export function tickEta(eta: EtaTurn, out: EtaOutput, now: number): EtaTurn {
     // A plan change waits for an estimate to put the bar right by; the first estimate starts the bar on the share done anyway.
     ...(replan !== undefined && last === null && from !== null ? { replan } : {}),
     ...(isRebase ? { rebase: { at: now, from, to: share, change } } : {}),
+    ...(replanned === undefined ? {} : { replanned }),
   }
 }

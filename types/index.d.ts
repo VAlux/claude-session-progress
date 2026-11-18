@@ -20,6 +20,21 @@ export type Work = { items: WorkItem[]; finished: string[]; topSince: number }
 /** How a report or a task list changed the plan, beyond finishing items: how many it added, and how many it dropped unfinished. */
 export type PlanChange = { added: number; dropped: number }
 
+/** A turn's first estimate against what followed, as its summary shows it. */
+export type SummaryEta = {
+  atMs: number
+  estimatedMs: number
+  lowMs: number
+  highMs: number
+  tookMs: number
+  source?: 'progress' | 'tasks' | 'plan'
+  items?: number
+  replanned?: Replanned
+}
+
+/** The plan changes taken after the first estimate: how many, the items they added and dropped in all, and the estimate the last one led to, `atMs` into the loop. */
+export type Replanned = Spread & { atMs: number; count: number; added: number; dropped: number }
+
 /** The bar put back on the share done, were the estimate right: from where to where, when, and the plan change that caused it, if one did. */
 export type Rebase = { at: number; from: number; to: number; change: PlanChange | null }
 
@@ -38,9 +53,10 @@ export type EtaTurn = {
   items: { key: string; ms: number }[]
   /**
    * The first estimate, for the summary and the log: when it came, what it said, what it rested on, and what it said before
-   * calibration (`raw`, absent on a turn kept from before it existed). `plan` only on a turn kept from when plan files were read.
+   * calibration (`raw`, absent on a turn kept from before it existed), and how many items or tasks it was for (`items`, likewise).
+   * `plan` only on a turn kept from when plan files were read.
    */
-  first: (Spread & { atMs: number; source: 'progress' | 'tasks' | 'plan'; raw?: Spread }) | null
+  first: (Spread & { atMs: number; source: 'progress' | 'tasks' | 'plan'; raw?: Spread; items?: number }) | null
   fill: number | null
   lastTickAt: number
   /** The loop's round count at its last report, for the stale rule. */
@@ -62,6 +78,8 @@ export type EtaTurn = {
   replan?: PlanChange
   /** The bar's last jump back onto the share done. Absent before the first, and on a turn kept from before it existed. */
   rebase?: Rebase
+  /** The plan changes since the first estimate, for the summary. Absent before the first, and on a turn kept from before it existed. */
+  replanned?: Replanned
 }
 
 /** One tool call as a band's details list it; `agentId` marks a subagent's. */
@@ -152,8 +170,11 @@ export type Summary = {
   detail?: Detail
   /** Where the bar's fill got to, with the countdown on. */
   fill?: number
-  /** The first estimate against what followed, for a turn that answered with nothing left running. */
-  eta?: { atMs: number; estimatedMs: number; lowMs: number; highMs: number; tookMs: number }
+  /**
+   * The first estimate against what followed, for a turn that answered with nothing left running; with what the first estimate rested on and
+   * how many items it was for, and the plan changes since. Those three are absent on a summary kept from before them, and `replanned` without any.
+   */
+  eta?: SummaryEta
 }
 
 /**

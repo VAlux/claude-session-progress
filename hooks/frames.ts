@@ -1,5 +1,7 @@
 // Pure drawing helpers: Raster cells (terminal) and SVG markup (desktop) for the bar and spinner, and text formatting.
 
+import type { SummaryEta } from '../types'
+
 export type Palette = { base: number; glow: number; dim: number }
 
 export const ACCENT: Palette = { base: 0xd97757, glow: 0xffc9a8, dim: 0x8a4a35 }
@@ -291,6 +293,23 @@ export function planNote(change: { added: number; dropped: number } | null, unit
   if (change === null || change.added + change.dropped === 0) return null
   if (change.added > 0 && change.dropped > 0) return 're-planned'
   return change.added > 0 ? `+${plural(change.added, unit)}` : `−${plural(change.dropped, unit)}`
+}
+
+/**
+ * The summary's `⏱` line: the whole turn's time as first estimated against what it took, the time before that estimate counted on both
+ * sides. After re-plans it also says what the first estimate was for, what the plan changes added and dropped, and the last estimate.
+ */
+export function accuracyLine(eta: SummaryEta): string {
+  const first = { ms: eta.atMs + eta.estimatedMs, lowMs: eta.atMs + eta.lowMs, highMs: eta.atMs + eta.highMs }
+  const head = `⏱ estimated ${etaValue(first.ms)}${etaRange(first) ?? ''}`
+  const took = `took ${duration(eta.atMs + eta.tookMs)}`
+  const re = eta.replanned
+  if (re === undefined) return `${head} · ${took}`
+  const unit = eta.source === 'tasks' ? 'task' : eta.source === 'plan' ? 'step' : 'item'
+  const what = eta.items === undefined ? '' : ` for ${plural(eta.items, unit)}`
+  const changes = [re.added > 0 ? `+${re.added}` : '', re.dropped > 0 ? `−${re.dropped}` : ''].filter(Boolean).join(' ')
+  const replanned = `re-planned${re.count > 1 ? ` ${re.count}×` : ''}${changes === '' ? '' : ` (${changes})`}`
+  return `${head}${what} · ${took} · ${replanned} → ${etaValue(re.ms)} left at ${duration(re.atMs)}`
 }
 
 /** The text with its first letter in capitals. */
