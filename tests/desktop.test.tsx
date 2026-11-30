@@ -56,9 +56,19 @@ async function shows($: Engine, surface: Surface, isWorking: boolean, text: RegE
   )
 }
 
-/** The desktop's bar: the Svg its alt names as progress (the spinner is the other one). */
-async function bar$(ui: { findAll: (q: { type: 'Svg' }) => Promise<{ props: Record<string, unknown> }[]> }) {
-  return (await ui.findAll({ type: 'Svg' })).find(svg => /^Progress/.test(String(svg.props.alt)))
+type Found = { key: string | undefined; props: Record<string, unknown> }
+type Drawing = { findAll: (q: { type: string }) => Promise<Found[]> }
+
+/** The desktop's bar: its track (the Box keyed `bar`) and the runs over it, by key. */
+async function bar$(ui: Drawing) {
+  const boxes = await ui.findAll({ type: 'Box' })
+  const runs = Object.fromEntries(boxes.filter(box => /^bar-(fill|gain|drop)$/.test(box.key ?? '')).map(box => [box.key!.slice(4), box.props]))
+  return { track: boxes.find(box => box.key === 'bar')?.props, runs }
+}
+
+/** Every image the desktop band draws, as its markup and whether it is drawn in a frame. */
+async function images(ui: Drawing) {
+  return (await ui.findAll({ type: 'Svg' })).map(svg => ({ alt: String(svg.props.alt), source: String(svg.props.source), isInteractive: svg.props.isInteractive === true }))
 }
 
 const done = (turnId: string, durationMs: number, agentId?: string) => ({
@@ -113,7 +123,7 @@ for (const surface of SURFACES) {
 }
 
 // The share done is the bar without the countdown; with it, the bar follows the estimate (tests/eta-band.test.tsx).
-test('desktop: the band draws no Raster, and its bar is vector markup', { options: { eta: 'off' } }, async ($, on) => {
+test('desktop: the bar is a track as wide as its row with the fill over it, and draws no Raster', { options: { eta: 'off' } }, async ($, on) => {
   engineBottom(on)
   const clock = mock.clock(on, { now: 1_000_000 })
   await $.turn.start({ text: 'build it', turnId: 't1' })
@@ -121,15 +131,17 @@ test('desktop: the band draws no Raster, and its bar is vector markup', { option
   await clock.advance(10_000)
   const ui = await mount($, 'desktop', true)
   const rasters = await ui.findAll({ type: 'Raster' })
-  const bar = await bar$(ui)
+  const { track, runs } = await bar$(ui)
+  const label = await ui.find({ type: 'Text', text: /^63%$/ })
   await ui.unmount()
   expect(rasters.length).toBe(0)
-  expect(bar).toBeDefined()
-  expect(String(bar?.props.source)).toMatch(/^<svg[\s\S]*<\/svg>$/)
-  expect(String(bar?.props.alt)).toMatch(/63%/)
+  expect(track?.flexGrow, 'the track takes the whole row beside its label').toBe(1)
+  expect(runs.fill?.width).toBe('63%')
+  expect(runs.fill?.backgroundColor).toBe('#d97757')
+  expect(label, 'the share beside the bar').toBeDefined()
 })
 
-test('desktop: a bar with nothing to measure sweeps by its own animation, and a settled one is still', async ($, on) => {
+test('desktop: a bar with nothing to measure is its track alone, and a finished one is full', async ($, on) => {
   engineBottom(on)
   const clock = mock.clock(on, { now: 1_000_000 })
   await $.turn.start({ text: 'investigate', turnId: 't1' })
@@ -138,22 +150,36 @@ test('desktop: a bar with nothing to measure sweeps by its own animation, and a 
 
   let ui = await mount($, 'desktop', true)
   let bar = await bar$(ui)
-  const first = String(bar?.props.source)
-  await clock.advance(1_000) // the clock ticks, so the band redraws
-  bar = await bar$(ui)
   await ui.unmount()
-  expect(first).toMatch(/<animate/)
-  expect(bar?.props.isInteractive).toBe(true)
-  expect(String(bar?.props.source), 'the markup holds no clock, so a redraw never restarts the sweep').toBe(first)
+  expect(bar.track).toBeDefined()
+  expect(bar.runs).toEqual({})
 
   await $.turn.complete(done('t1', 42_000))
   await clock.advance(2_000)
   ui = await mount($, 'desktop', false)
   bar = await bar$(ui)
+  const label = await ui.find({ type: 'Text', text: /^100%$/ })
+  const shown = await images(ui)
   await ui.unmount()
-  expect(String(bar?.props.source)).not.toMatch(/<animate/)
-  expect(bar?.props.isInteractive).not.toBe(true)
-  expect(String(bar?.props.alt)).toMatch(/100%/)
+  expect(bar.runs.fill?.width).toBe('100%')
+  expect(bar.runs.fill?.backgroundColor, 'in the finished green').toBe('#4eba65')
+  expect(label).toBeDefined()
+  expect(shown.some(img => img.isInteractive), 'a settled band is still').toBe(false)
+})
+
+test('desktop: its marks and stats are icons, not the terminal glyphs', { options: { eta: 'off' } }, async ($, on) => {
+  engineBottom(on)
+  const clock = mock.clock(on, { now: 1_000_000 })
+  await $.turn.start({ text: 'build it', turnId: 't1' })
+  await $.tool.call({ tool: 'TodoWrite', todos })
+  await $.tool.call({ tool: 'Read', file_path: '/tmp/a.ts' })
+  await clock.advance(10_000)
+  const ui = await mount($, 'desktop', true)
+  const alts = (await images(ui)).map(img => img.alt)
+  const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text).join('\n')
+  await ui.unmount()
+  expect(alts).toEqual(expect.arrayContaining(['Working', 'Tool calls', 'Files read', 'Model steps']))
+  expect(texts).not.toMatch(/[⚒⌕↻⇅↳]/)
 })
 
 test('desktop: the frame loop never paints, since nothing there takes a blit', async ($, on) => {

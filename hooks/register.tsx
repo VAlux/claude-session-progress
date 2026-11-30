@@ -27,8 +27,9 @@ import {
   FAIL,
   WARN,
   activityLabel,
+  BAR_ROWS,
   barCells,
-  barSvg,
+  barSegments,
   capitalize,
   CHANGE_MS,
   changeSpan,
@@ -47,10 +48,12 @@ import {
   spinnerSvg,
   stepCost,
   tokens,
+  TRACK_CSS,
   usd,
   type LabelNote,
   type Palette,
 } from './frames'
+import { GLYPH_ICONS, iconColor, iconSvg, type IconName } from './icons'
 import {
   closingAt,
   combine,
@@ -153,19 +156,22 @@ type Dollar = EngineInterface
 type BarLook = { shimmer: boolean; label: string; labelColor: number; jump?: Jump | null }
 type Jump = { from: number; to: number; ageMs: number }
 
-/** What draws the band's spinner, marks and bar on one surface; the rows around them are the same on both. */
+/** What draws the band's spinner, marks and bar on one surface; the rows around them are laid out by the surface's own rules. */
 type Marks = {
   /** A row's width: the terminal lays the band out in cells, the desktop to its page. */
   rowWidth: number | string
   spinner(key: string, palette: Palette, t: number): JSX.Element
   mark(key: string, glyph: string, palette: Palette): JSX.Element
   bar(key: string, columns: number, progress: number | null, t: number, palette: Palette, look: BarLook): JSX.Element
+  /** The desktop's icon before a row's text, `size` px square; null on the terminal, which keeps its glyphs. */
+  icon: ((key: string, name: IconName, color: Color | undefined, size?: number) => JSX.Element) | null
 }
 
 /** Raster cells, which the frame loop repaints between redraws by their keys. */
 function terminalMarks({ Raster }: Elements['terminal'], width: number): Marks {
   return {
     rowWidth: width,
+    icon: null,
     spinner: (key, palette, t) => <Raster key={key} columns={1} rows={1} cells={spinnerCells(t, palette)} />,
     mark: (key, glyph, palette) => <Raster key={key} columns={1} rows={1} cells={glyphCells(glyph, palette.base)} />,
     bar: (key, columns, progress, t, palette, { jump, ...look }) => (
@@ -179,29 +185,75 @@ function terminalMarks({ Raster }: Elements['terminal'], width: number): Marks {
   }
 }
 
-/** SVG that animates itself: the desktop takes no blits, so nothing repaints it between redraws. */
+/** The desktop's icons' size, in CSS px: a row's status mark, and the smaller icons of its stats and notes. */
+const ICON_PX = 14
+const SMALL_ICON_PX = 13
+
+/**
+ * The desktop's: a spinner that turns on its own (the desktop takes no blits), still images for its icons, and a bar of boxes that
+ * spans its row. Each image's markup holds no clock or share, so a redraw hands the page the same one and nothing reloads.
+ */
 function desktopMarks({ Box, Text, Svg }: Elements['desktop']): Marks {
+  const icon = (key: string, name: IconName, color: Color | undefined, size = SMALL_ICON_PX) => (
+    <Svg key={key} source={iconSvg(name, iconColor(color))} alt={ICON_ALTS[name]} width={size} height={size} />
+  )
   return {
     rowWidth: '100%',
-    spinner: (key, palette) => <Svg key={key} source={spinnerSvg(palette)} alt="Working" width={12} height={12} isInteractive />,
-    mark: (key, glyph, palette) => (
-      <Text key={key} bold color={hex(palette.base)}>
-        {glyph}
-      </Text>
-    ),
-    bar: (key, _columns, progress, _t, palette, { shimmer, label, labelColor, jump }) => {
-      const { source, isAnimated } = barSvg(progress, palette, { shimmer, jump })
-      const pct = label.trim()
+    icon,
+    spinner: (key, palette) => <Svg key={key} source={spinnerSvg(palette)} alt="Working" width={ICON_PX} height={ICON_PX} isInteractive />,
+    mark: (key, glyph, palette) => {
+      const name = GLYPH_ICONS[glyph]
+      return name === undefined ? (
+        <Text key={key} bold color={hex(palette.base)}>
+          {glyph}
+        </Text>
+      ) : (
+        <Svg key={key} source={iconSvg(name, hex(palette.base))} alt={ICON_ALTS[name]} width={ICON_PX} height={ICON_PX} />
+      )
+    },
+    bar: (key, _columns, progress, _t, palette, { label, labelColor, jump }) => {
+      const text = label.trim()
       return (
-        <Box flexDirection="row" flexGrow={1} alignItems="center" gap={1}>
-          <Box flexGrow={1}>
-            <Svg key={key} source={source} alt={pct === '' ? 'Progress: working' : `Progress: ${pct}`} height={6} isInteractive={isAnimated} />
+        <Box flexDirection="row" flexGrow={1} alignItems="center" columnGap={1} minHeight={1}>
+          <Box key={key} flexGrow={1} height={BAR_ROWS} backgroundColor={TRACK_CSS} flexDirection="row" overflow="hidden">
+            {barSegments(progress, palette, jump ?? null).map(run => (
+              <Box key={`${key}-${run.key}`} width={`${run.percent}%`} height={BAR_ROWS} backgroundColor={run.color} flexShrink={0} />
+            ))}
           </Box>
-          {pct !== '' && <Text color={hex(labelColor)}>{pct}</Text>}
+          {text !== '' && (
+            <Text size="footnote" tabular color={hex(labelColor)}>
+              {text}
+            </Text>
+          )}
         </Box>
       )
     },
   }
+}
+
+/** What each desktop icon says to a reader that cannot see it. */
+const ICON_ALTS: Record<IconName, string> = {
+  done: 'Done',
+  failed: 'Failed',
+  stopped: 'Stopped',
+  active: 'In progress',
+  pending: 'Pending',
+  tools: 'Tool calls',
+  subagents: 'Subagents',
+  files: 'Files changed',
+  reads: 'Files read',
+  steps: 'Model steps',
+  tokens: 'Tokens',
+  errors: 'Errors',
+  tasks: 'Tasks',
+  running: 'Now',
+  timer: 'Estimate',
+  session: 'Session',
+  up: 'In',
+  down: 'Out',
+  context: 'Context',
+  model: 'Model',
+  open: 'Open',
 }
 
 // What the frame loop paints between redraws. Module state: a reload refills it on the next draw.
@@ -1111,6 +1163,61 @@ export const register: Register = (on, options) => {
     const opened = await read($, openStat)
     const isAll = await read($, showAll)
     const marks = e.surface === 'terminal' ? terminalMarks($.ui.resolve(e), width) : desktopMarks($.ui.resolve(e))
+    // The desktop's icons; null on the terminal, whose rows keep their glyphs and spacing as they always were.
+    const icon = marks.icon
+
+    /** The head row: a mark, the title in `color`, and what is on the right (a count, the clock), if anything. */
+    const headRow = (lead: JSX.Element, title: string, color: Color, meta: string | null, truncate = true) =>
+      icon === null ? (
+        <Box key="head-row" flexDirection="row" justifyContent="space-between" width={marks.rowWidth}>
+          <Box flexDirection="row" flexShrink={1}>
+            {lead}
+            {truncate ? (
+              <Text bold color={color} wrap="truncate-end">
+                {' '}
+                {title}
+              </Text>
+            ) : (
+              <Text bold color={color}>
+                {' '}
+                {title}
+              </Text>
+            )}
+          </Box>
+          {meta !== null && <Text dimColor>{meta}</Text>}
+        </Box>
+      ) : (
+        <Box key="head-row" flexDirection="row" justifyContent="space-between" alignItems="center" width="100%" columnGap={2}>
+          <Box flexDirection="row" alignItems="center" columnGap="xs" flexShrink={1}>
+            {lead}
+            <Text weight="semibold" color={color} wrap="truncate-end">
+              {title}
+            </Text>
+          </Box>
+          {meta !== null && (
+            <Text size="footnote" dimColor tabular>
+              {meta}
+            </Text>
+          )}
+        </Box>
+      )
+
+    /** What the loop is doing right now, under the stats. */
+    const runningRow = (text: string) =>
+      icon === null ? (
+        <Text key="running" dimColor wrap="truncate-end">
+          ↳ {text}
+        </Text>
+      ) : (
+        <Box key="running" flexDirection="row" alignItems="center" columnGap="xs" width="100%">
+          {icon('running-icon', 'running', undefined)}
+          <Box flexShrink={1}>
+            <Text size="footnote" dimColor wrap="truncate-end">
+              {text}
+            </Text>
+          </Box>
+        </Box>
+      )
 
     /** Up to `room` rows of a step list, keeping the active step in view, then a `+N more` row; a row with a trail (its estimate) ends with it. */
     const stepRowsOf = (list: readonly Task[], room: number, trails: Readonly<Record<string, string>> = {}) => {
@@ -1120,6 +1227,43 @@ export const register: Register = (on, options) => {
       const firstOpen = Math.max(0, list.findIndex(task => task.status !== 'completed'))
       const start = Math.max(0, Math.min(firstOpen - 1, list.length - room))
       const visible = list.slice(start, start + room)
+      if (icon !== null) {
+        for (const task of visible) {
+          const isDone = task.status === 'completed'
+          const isActive = task.status === 'in_progress'
+          const trail = trails[task.id]
+          out.push(
+            <Box key={`task-row-${task.id}`} flexDirection="row" justifyContent="space-between" alignItems="center" width="100%" columnGap={2}>
+              <Box flexDirection="row" alignItems="center" columnGap="xs" flexShrink={1}>
+                {icon(`task-icon-${task.id}`, isDone ? 'done' : isActive ? 'active' : 'pending', isDone ? 'success' : isActive ? 'claude' : undefined, ICON_PX)}
+                {isActive ? (
+                  <Text weight="semibold" wrap="truncate-end">
+                    {task.subject}
+                  </Text>
+                ) : (
+                  <Text dimColor wrap="truncate-end">
+                    {task.subject}
+                  </Text>
+                )}
+              </Box>
+              {trail !== undefined && (
+                <Text size="footnote" dimColor tabular>
+                  {trail}
+                </Text>
+              )}
+            </Box>,
+          )
+        }
+        const hidden = list.length - visible.length
+        if (hidden > 0) {
+          out.push(
+            <Text key="more" size="footnote" dimColor>
+              {`+${hidden} more`}
+            </Text>,
+          )
+        }
+        return out
+      }
       for (const task of visible) {
         const isDone = task.status === 'completed'
         const isActive = task.status === 'in_progress'
@@ -1155,6 +1299,25 @@ export const register: Register = (on, options) => {
     const statButton = (stat: Stat) => {
       const isOpen = opened === stat.kind
       const iconColor = stat.color ?? (isOpen ? 'claude' : undefined)
+      const press = () => {
+        void update($, showAll, () => false)
+        void update($, openStat, now => (now === stat.kind ? null : stat.kind))
+      }
+      if (icon !== null) {
+        const label: (string | JSX.Element)[] = [stat.text]
+        if (stat.lines !== undefined) {
+          label.push(' ', <Text key="added" color="success">{`+${stat.lines.added}`}</Text>, ' ', <Text key="removed" color="error">{`−${stat.lines.removed}`}</Text>)
+        }
+        return (
+          <Box key={`stat-box-${stat.kind}`} flexDirection="row" alignItems="center" columnGap="xs" flexShrink={0}>
+            {icon(`stat-icon-${stat.kind}`, stat.kind, iconColor)}
+            <Button key={`stat-${stat.kind}`} plain dimColor={!isOpen} onPress={press}>
+              <Text size="footnote">{label}</Text>
+            </Button>
+            {isOpen && icon(`stat-open-${stat.kind}`, 'open', 'claude', 11)}
+          </Box>
+        )
+      }
       const parts: (string | JSX.Element)[] = [
         iconColor === undefined ? <Text key="icon">{ICONS[stat.kind]}</Text> : <Text key="icon" color={iconColor}>{ICONS[stat.kind]}</Text>,
         ` ${stat.text}`,
@@ -1165,10 +1328,7 @@ export const register: Register = (on, options) => {
       if (isOpen) parts.push(' ▾')
       return (
         <Box key={`stat-box-${stat.kind}`} flexShrink={0}>
-          <Button key={`stat-${stat.kind}`} plain dimColor={!isOpen} onPress={() => {
-            void update($, showAll, () => false)
-            void update($, openStat, now => (now === stat.kind ? null : stat.kind))
-          }}>
+          <Button key={`stat-${stat.kind}`} plain dimColor={!isOpen} onPress={press}>
             {parts}
           </Button>
         </Box>
@@ -1191,14 +1351,54 @@ export const register: Register = (on, options) => {
       if (isAll && lines.length > MAX_DETAIL_ROWS) {
         rows.push(
           <Button key="detail-fewer" plain dimColor onPress={() => void update($, showAll, () => false)}>
-            {'  ▴ show fewer'}
+            {icon === null ? '  ▴ show fewer' : 'Show fewer'}
           </Button>,
         )
       }
       return rows
     }
 
+    /** A detail row on the desktop: its status as an icon, its text in the band's small size, and the columns the terminal pads apart joined by dots. */
+    const desktopDetailRow = (line: DetailLine, draw: NonNullable<Marks['icon']>) => {
+      if (line.isMore === true && !isAll) {
+        return (
+          <Button key={`detail-${line.key}`} plain dimColor onPress={() => void update($, showAll, () => true)}>
+            {`${line.text} · Show all`}
+          </Button>
+        )
+      }
+      const name = line.glyph === undefined ? undefined : GLYPH_ICONS[line.glyph]
+      const parts: (string | JSX.Element)[] = [line.text.trimEnd().replace(/ {3}/g, ' · ')]
+      if (line.lines !== undefined) {
+        parts.push(' ', <Text key="added" color="success">{`+${line.lines.added}`}</Text>, ' ', <Text key="removed" color="error">{`−${line.lines.removed}`}</Text>)
+      }
+      if (line.trail !== undefined) parts.push(<Text key="trail" dimColor>{` · ${line.trail}`}</Text>)
+      return (
+        <Box key={`detail-${line.key}`} flexDirection="row" alignItems="center" columnGap="xs" paddingLeft={2} width="100%">
+          {name !== undefined
+            ? draw(`detail-icon-${line.key}`, name, line.color)
+            : line.glyph !== undefined && (
+                <Text size="footnote" tabular color={line.color ?? 'inactive'}>
+                  {line.glyph}
+                </Text>
+              )}
+          <Box flexShrink={1}>
+            {line.isNote ? (
+              <Text size="footnote" dimColor wrap="truncate-end">
+                {parts}
+              </Text>
+            ) : (
+              <Text size="footnote" wrap="truncate-end">
+                {parts}
+              </Text>
+            )}
+          </Box>
+        </Box>
+      )
+    }
+
     const detailRow = (line: DetailLine) => {
+      if (icon !== null) return desktopDetailRow(line, icon)
       const parts: (string | JSX.Element)[] = ['  ']
       if (line.glyph !== undefined) {
         parts.push(line.color === undefined ? `${line.glyph} ` : <Text key="glyph" color={line.color}>{`${line.glyph} `}</Text>)
@@ -1285,7 +1485,7 @@ export const register: Register = (on, options) => {
         changedFiles(detail) && filesStat(detail),
         detail.reads.length > 0 && stat('reads', `${detail.reads.length} read`),
         run.steps > 0 && stat('steps', plural(run.steps, 'step')),
-        run.tokensOut > 0 && stat('tokens', `${tokens(run.tokensIn)}↑ ${tokens(run.tokensOut)}↓`),
+        run.tokensOut > 0 && stat('tokens', icon === null ? `${tokens(run.tokensIn)}↑ ${tokens(run.tokensOut)}↓` : `${tokens(run.tokensIn)} in · ${tokens(run.tokensOut)} out`),
         run.errors > 0 && stat('errors', plural(run.errors, 'error'), 'error'),
       ]
       const src: DetailSource = {
@@ -1301,19 +1501,12 @@ export const register: Register = (on, options) => {
       const mark = !isDone ? null : run.reason === 'answer' ? '✓' : run.reason === 'aborted' ? '■' : '✗'
 
       const rows = [
-        <Box key="head-row" flexDirection="row" justifyContent="space-between" width={marks.rowWidth}>
-          <Box flexDirection="row" flexShrink={1}>
-            {mark === null ? marks.spinner(AGENT_SPINNER_KEY, palette, t) : marks.mark(AGENT_SPINNER_KEY, mark, palette)}
-            <Text bold color={color} wrap="truncate-end">
-              {' '}
-              {headline}
-            </Text>
-          </Box>
-          <Text dimColor>
-            {run.description ?? run.type ?? 'subagent'} · {list.length > 0 ? `${doneCount}/${list.length} ${usesWork ? 'items' : 'tasks'} · ` : ''}
-            {duration(elapsed)}
-          </Text>
-        </Box>,
+        headRow(
+          mark === null ? marks.spinner(AGENT_SPINNER_KEY, palette, t) : marks.mark(AGENT_SPINNER_KEY, mark, palette),
+          headline,
+          color,
+          `${run.description ?? run.type ?? 'subagent'} · ${list.length > 0 ? `${doneCount}/${list.length} ${usesWork ? 'items' : 'tasks'} · ` : ''}${duration(elapsed)}`,
+        ),
         <Box key="bar-row" flexDirection="row" width={marks.rowWidth} flexShrink={0}>
           {marks.bar(AGENT_BAR_KEY, barWidth, progress, t, palette, { shimmer: !isDone, label, labelColor, jump })}
         </Box>,
@@ -1321,17 +1514,9 @@ export const register: Register = (on, options) => {
       ]
       rows.push(...detailRowsOf(stats, src, maxRows - rows.length - 1))
       if (!isDone && run.running.length > 1) {
-        rows.push(
-          <Text key="running" dimColor wrap="truncate-end">
-            ↳ {plural(run.running.length, 'call')} running: {run.running.map(r => r.label).join(', ')}
-          </Text>,
-        )
+        rows.push(runningRow(`${plural(run.running.length, 'call')} running: ${run.running.map(r => r.label).join(', ')}`))
       } else if (!isDone && current !== undefined && run.lastActivity !== null) {
-        rows.push(
-          <Text key="running" dimColor wrap="truncate-end">
-            ↳ {run.lastActivity}
-          </Text>,
-        )
+        rows.push(runningRow(run.lastActivity))
       }
       // Claude Code draws no list for a subagent, so its band lists it unless step rows are off.
       if (stepRows !== 'never') rows.push(...stepRowsOf(list, Math.max(0, Math.min(MAX_TASK_ROWS, maxRows - rows.length - 1)), usesWork ? trailsOf(runEta?.items) : {}))
@@ -1376,18 +1561,12 @@ export const register: Register = (on, options) => {
       return (
         <Box flexDirection="column">
           {below}
-          <Box key="head-row" flexDirection="row" justifyContent="space-between" width={marks.rowWidth}>
-            <Box flexDirection="row" flexShrink={1}>
-              {marks.mark(SPINNER_KEY, '◐', ACCENT)}
-              <Text bold color="claude" wrap="truncate-end">
-                {' '}
-                Waiting for {plural(wave.pending, 'subagent')}
-              </Text>
-            </Box>
-            <Text dimColor>
-              {waitCount(wave)} · {duration(now - since)}
-            </Text>
-          </Box>
+          {headRow(
+            icon === null ? marks.mark(SPINNER_KEY, '◐', ACCENT) : marks.spinner(SPINNER_KEY, ACCENT, t),
+            `Waiting for ${plural(wave.pending, 'subagent')}`,
+            'claude',
+            `${waitCount(wave)} · ${duration(now - since)}`,
+          )}
           <Box key="bar-row" flexDirection="row" width={marks.rowWidth} flexShrink={0}>
             {marks.bar(BAR_KEY, barWidth, wave.fill, t, ACCENT, { shimmer: true, label, labelColor: ACCENT.base })}
           </Box>
@@ -1455,7 +1634,11 @@ export const register: Register = (on, options) => {
         changedFiles(detail) && filesStat(detail),
         detail.reads.length > 0 && stat('reads', `${detail.reads.length} read`),
         stat('steps', plural(l.steps, 'step')),
-        l.tokensOut > 0 && stat('tokens', `${tokens(l.tokensIn)}↑ ${tokens(l.tokensOut)}↓${(l.cost ?? 0) > 0 ? ` · ${usd(l.cost ?? 0)}` : ''}`),
+        l.tokensOut > 0 &&
+          stat(
+            'tokens',
+            `${icon === null ? `${tokens(l.tokensIn)}↑ ${tokens(l.tokensOut)}↓` : `${tokens(l.tokensIn)} in · ${tokens(l.tokensOut)} out`}${(l.cost ?? 0) > 0 ? ` · ${usd(l.cost ?? 0)}` : ''}`,
+          ),
         l.errors > 0 && stat('errors', plural(l.errors, 'error'), 'error'),
       ]
       const src: DetailSource = {
@@ -1472,19 +1655,12 @@ export const register: Register = (on, options) => {
       }
 
       const rows = [
-        <Box key="head-row" flexDirection="row" justifyContent="space-between" width={marks.rowWidth}>
-          <Box flexDirection="row" flexShrink={1}>
-            {marks.spinner(SPINNER_KEY, ACCENT, t)}
-            <Text bold color="claude" wrap="truncate-end">
-              {' '}
-              {headline}
-            </Text>
-          </Box>
-          <Text dimColor>
-            {wait !== null ? `${waitCount(wait)} · ` : list.length > 0 ? `${done}/${list.length} ${unit} · ` : ''}
-            {duration(now - l.startedAt)}
-          </Text>
-        </Box>,
+        headRow(
+          marks.spinner(SPINNER_KEY, ACCENT, t),
+          headline,
+          'claude',
+          `${wait !== null ? `${waitCount(wait)} · ` : list.length > 0 ? `${done}/${list.length} ${unit} · ` : ''}${duration(now - l.startedAt)}`,
+        ),
         // A fixed width, as the head row has: in a band laid out narrower than bodyColumns the bar would be squeezed and its last cells wrap.
         <Box key="bar-row" flexDirection="row" width={marks.rowWidth} flexShrink={0}>
           {marks.bar(BAR_KEY, barWidth, progress === null ? null : isTerminal ? scene.shown : progress, t, ACCENT, { shimmer: true, label, labelColor, jump })}
@@ -1494,17 +1670,9 @@ export const register: Register = (on, options) => {
       rows.push(...detailRowsOf(stats, src, maxRows - rows.length - 1))
 
       if (l.running.length > 1) {
-        rows.push(
-          <Text key="running" dimColor wrap="truncate-end">
-            ↳ {plural(l.running.length, 'call')} running: {l.running.map(r => r.label).join(', ')}
-          </Text>,
-        )
+        rows.push(runningRow(`${plural(l.running.length, 'call')} running: ${l.running.map(r => r.label).join(', ')}`))
       } else if (current !== undefined && l.lastActivity !== null) {
-        rows.push(
-          <Text key="running" dimColor wrap="truncate-end">
-            ↳ {l.lastActivity}
-          </Text>,
-        )
+        rows.push(runningRow(l.lastActivity))
       }
 
       // A task list's rows only in `always`: Claude Code draws its own list for it.
@@ -1602,20 +1770,65 @@ export const register: Register = (on, options) => {
     const workDetail = detailRowsOf(work, src, maxRows - 4)
     const usageDetail = detailRowsOf(usage, src, maxRows - 4)
 
+    // The whole turn's time, as the first estimate put it and as it went, and after re-plans what changed and the last estimate.
+    const etaLine = sum.eta === undefined ? null : accuracyLine(sum.eta)
+    // After one turn the session's totals are that turn's.
+    const sessionText =
+      total.turns > 1
+        ? `${plural(total.turns, 'turn')} · ${duration(total.totalMs)} · ${tokens(total.tokensIn)} in · ${tokens(total.tokensOut)} out · ${(total.cost ?? 0) > 0 ? `${usd(total.cost ?? 0)} · ` : ''}${plural(total.toolCalls, 'call')}`
+        : null
+    /** A desktop footer line: its icon, then its text small and dim. */
+    const noteRow = (key: string, name: IconName, text: string, draw: NonNullable<Marks['icon']>) => (
+      <Box key={key} flexDirection="row" alignItems="center" columnGap="xs" width="100%">
+        {draw(`${key}-icon`, name, undefined)}
+        <Box flexShrink={1}>
+          <Text size="footnote" dimColor wrap="truncate-end">
+            {text}
+          </Text>
+        </Box>
+      </Box>
+    )
+    const footer: JSX.Element[] = []
+    if (icon === null) {
+      if (sum.topTools.length > 0) {
+        footer.push(
+          <Text key="tools" dimColor wrap="truncate-end">
+            {sum.topTools.map(([tool, n]) => `${tool} ${n}`).join('  ')}
+          </Text>,
+        )
+      }
+      if (etaLine !== null) {
+        footer.push(
+          <Text key="eta" dimColor wrap="truncate-end">
+            {etaLine}
+          </Text>,
+        )
+      }
+      if (sessionText !== null) {
+        footer.push(
+          <Text key="session" dimColor wrap="truncate-end">
+            {`Σ session: ${sessionText}`}
+          </Text>,
+        )
+      }
+    } else {
+      if (sum.topTools.length > 0) footer.push(noteRow('tools', 'tools', sum.topTools.map(([tool, n]) => `${tool} ${n}`).join(' · '), icon))
+      // The timer icon stands for the terminal's `⏱`.
+      if (etaLine !== null) footer.push(noteRow('eta', 'timer', capitalize(etaLine.replace(/^⏱ /, '')), icon))
+      if (sessionText !== null) footer.push(noteRow('session', 'session', `Session · ${sessionText}`, icon))
+    }
+
     return (
       <Box flexDirection="column">
         {below}
-        <Box key="head-row" flexDirection="row" justifyContent="space-between" width={marks.rowWidth}>
-          <Box flexDirection="row" flexShrink={1}>
-            {marks.mark(SPINNER_KEY, mark, palette)}
-            {/* No turn time: the engine's closing line (`Brewed for 5m 59s`) or the desktop's footer already says it. */}
-            <Text bold color={color}>
-              {' '}
-              {title}
-            </Text>
-          </Box>
-          {wait !== null && <Text dimColor>{waitCount(wait)}</Text>}
-        </Box>
+        {/* No turn time: the engine's closing line (`Brewed for 5m 59s`) or the desktop's footer already says it. */}
+        {headRow(
+          icon !== null && waiting > 0 ? marks.spinner(SPINNER_KEY, palette, t) : marks.mark(SPINNER_KEY, mark, palette),
+          title,
+          color,
+          wait !== null ? waitCount(wait) : null,
+          false,
+        )}
         <Box key="bar-row" flexDirection="row" width={marks.rowWidth} flexShrink={0}>
           {marks.bar(BAR_KEY, barWidth, barProgress, t, palette, { shimmer: isEasing || isCounting, label, labelColor: isUp ? WARN.base : palette.base })}
         </Box>
@@ -1623,25 +1836,7 @@ export const register: Register = (on, options) => {
         {workDetail}
         {statsRow('tokens', usage)}
         {usageDetail}
-        {sum.topTools.length > 0 && (
-          <Text key="tools" dimColor wrap="truncate-end">
-            {sum.topTools.map(([tool, n]) => `${tool} ${n}`).join('  ')}
-          </Text>
-        )}
-        {/* The whole turn's time, as the first estimate put it and as it went, and after re-plans what changed and the last estimate. */}
-        {sum.eta !== undefined && (
-          <Text key="eta" dimColor wrap="truncate-end">
-            {accuracyLine(sum.eta)}
-          </Text>
-        )}
-        {/* After one turn the session's totals are that turn's. */}
-        {total.turns > 1 && (
-          <Text key="session" dimColor wrap="truncate-end">
-            Σ session: {plural(total.turns, 'turn')} · {duration(total.totalMs)} · {tokens(total.tokensIn)} in · {tokens(total.tokensOut)} out ·{' '}
-            {(total.cost ?? 0) > 0 ? `${usd(total.cost ?? 0)} · ` : ''}
-            {plural(total.toolCalls, 'call')}
-          </Text>
-        )}
+        {footer}
       </Box>
     )
   })

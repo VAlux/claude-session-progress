@@ -1,4 +1,4 @@
-// Pure drawing helpers: Raster cells (terminal) and SVG markup (desktop) for the bar and spinner, and text formatting.
+// Pure drawing helpers: Raster cells (terminal), the desktop bar's runs and spinner SVG, and text formatting.
 
 import type { SummaryEta } from '../types'
 
@@ -141,67 +141,38 @@ export function glyphCells(char: string, color: number): string {
   return encode(Uint32Array.of(char.charCodeAt(0), color, DEFAULT_BG))
 }
 
-// The desktop's bar and spinner: SVG markup the page draws as an image, or in a frame when it animates.
-// Nothing in it depends on the clock, so the band's once-a-second redraw leaves an animation running.
+// The desktop's bar and spinner. The bar is plain boxes, as the desktop draws its own progress bars: a track as wide as its row
+// and a fill sized by a share of it, so it spans the band at any width, and a redraw only changes a width (no frame to reload).
+// The spinner is SVG that turns on its own; nothing in it depends on the clock, so the once-a-second redraw leaves it running.
 
 export const hex = (color: number) => `#${(color & 0xffffff).toString(16).padStart(6, '0')}`
 
-const SVG_W = 1000
-const SVG_H = 6
-const SVG_TRACK = '<rect width="1000" height="6" rx="3" fill="#8c8c8c" fill-opacity="0.3"/>'
+/** The desktop track: gray at 30%, which reads on the light and the dark theme alike. */
+export const TRACK_CSS = '#8c8c8c4d'
+/** The desktop bar's thickness, in rows of the band (about 6 px). */
+export const BAR_ROWS = 0.3
 
-export type SvgBarOptions = {
-  shimmer?: boolean
-  /** The bar's jump back onto the share done, `ageMs` ago: the span given back drains away, one gained glows and fades. */
-  jump?: { from: number; to: number; ageMs: number } | null
-}
+/** One run of the desktop bar from its left end, in order: the fill, then a span the bar just gained or gave back; `percent` of the track, whole. */
+export type BarSegment = { key: 'fill' | 'gain' | 'drop'; percent: number; color: string }
 
-/** The span a jump gave back or gained, animated from where it stands `ageMs` in: a negative `begin` joins it mid-way after a redraw. */
-function jumpSvg(jump: NonNullable<SvgBarOptions['jump']>, fill: number, palette: Palette): string {
-  if (jump.ageMs >= CHANGE_MS || jump.from === jump.to) return ''
-  const from = Math.round(Math.max(0, Math.min(1, jump.from)) * SVG_W)
-  if (from === fill) return ''
-  if (from > fill) {
-    const hold = HOLD * CHANGE_MS
-    return (
-      `<rect x="${fill}" width="${from - fill}" height="6" rx="3" fill="${hex(WARN.base)}" fill-opacity="0.85">` +
-      `<animate attributeName="width" from="${from - fill}" to="0" begin="${Math.round(hold - jump.ageMs)}ms" dur="${CHANGE_MS - hold}ms" ` +
-      'calcMode="spline" keyTimes="0;1" keySplines="0.33 0 0.67 1" fill="freeze"/></rect>'
-    )
-  }
-  return (
-    `<rect x="${from}" width="${fill - from}" height="6" fill="${hex(palette.glow)}" fill-opacity="0">` +
-    `<animate attributeName="fill-opacity" from="0.9" to="0" begin="${-Math.round(jump.ageMs)}ms" dur="${CHANGE_MS}ms" fill="freeze"/></rect>`
-  )
-}
+/** A share as the whole percent a Box width takes (the engine refuses a fraction of one). */
+const wholePercent = (share: number) => Math.round(Math.max(0, Math.min(1, share)) * 100)
 
-/** The bar as SVG, stretched to its row: `progress` in [0, 1], or null for a comet sweeping the track. */
-export function barSvg(progress: number | null, palette: Palette, options: SvgBarOptions = {}): { source: string; isAnimated: boolean } {
-  const open = `<svg xmlns="http://www.w3.org/2000/svg" width="${SVG_W}" height="${SVG_H}" viewBox="0 0 ${SVG_W} ${SVG_H}" preserveAspectRatio="none">`
-  if (progress === null) {
-    const tail = 200
-    const comet =
-      `<defs><linearGradient id="c"><stop offset="0" stop-color="${hex(palette.base)}" stop-opacity="0"/>` +
-      `<stop offset="0.85" stop-color="${hex(palette.base)}"/><stop offset="1" stop-color="${hex(palette.glow)}"/></linearGradient></defs>` +
-      `<rect x="${-tail}" width="${tail}" height="6" rx="3" fill="url(#c)">` +
-      `<animate attributeName="x" from="${-tail}" to="${SVG_W}" dur="2.2s" repeatCount="indefinite"/></rect>`
-    return { source: `${open}${SVG_TRACK}${comet}</svg>`, isAnimated: true }
-  }
-  const fill = Math.round(Math.max(0, Math.min(1, progress)) * SVG_W)
-  const bar =
-    `<defs><linearGradient id="f"><stop offset="0" stop-color="${hex(palette.dim)}"/><stop offset="1" stop-color="${hex(palette.base)}"/></linearGradient>` +
-    `<clipPath id="k"><rect width="${fill}" height="6" rx="3"/></clipPath></defs>` +
-    `<rect width="${fill}" height="6" rx="3" fill="url(#f)"/>`
-  const jump = options.jump == null ? '' : jumpSvg(options.jump, fill, palette)
-  const isShimmering = options.shimmer === true && fill > 0
-  const isAnimated = isShimmering || jump !== ''
-  const shimmer = isShimmering
-    ? `<defs><linearGradient id="s"><stop offset="0" stop-color="${hex(palette.glow)}" stop-opacity="0"/>` +
-      `<stop offset="0.5" stop-color="${hex(palette.glow)}" stop-opacity="0.85"/><stop offset="1" stop-color="${hex(palette.glow)}" stop-opacity="0"/></linearGradient></defs>` +
-      `<g clip-path="url(#k)"><rect x="-120" width="120" height="6" fill="url(#s)">` +
-      `<animate attributeName="x" from="-120" to="${fill}" dur="2.6s" repeatCount="indefinite"/></rect></g>`
-    : ''
-  return { source: `${open}${SVG_TRACK}${bar}${shimmer}${jump}</svg>`, isAnimated }
+/**
+ * The desktop bar's runs over its track: `progress` in [0, 1], or null for none (the head row's spinner shows the work goes on).
+ * A jump of the bar `jump.ageMs` ago adds the span it gave back in amber, or tints the span it gained with the glow, while it shows.
+ */
+export function barSegments(progress: number | null, palette: Palette, jump: { from: number; to: number; ageMs: number } | null = null): BarSegment[] {
+  if (progress === null) return []
+  const change = jump === null ? null : changeSpan(jump, jump.ageMs, palette)
+  const fill = wholePercent(progress)
+  const at = change === null ? fill : wholePercent(change.from)
+  const base = hex(palette.base)
+  const runs: BarSegment[] = []
+  if (Math.min(fill, at) > 0) runs.push({ key: 'fill', percent: Math.min(fill, at), color: base })
+  if (change !== null && at < fill) runs.push({ key: 'gain', percent: fill - at, color: hex(lerp(palette.base, change.color, change.k)) })
+  if (change !== null && at > fill) runs.push({ key: 'drop', percent: at - fill, color: hex(change.color) })
+  return runs
 }
 
 /** The desktop's live spinner: an arc turning on its own. */

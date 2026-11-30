@@ -127,7 +127,7 @@ The bar stands for the share of the turn done, were the estimate right: the time
 - **A plan change** is a report that adds items or drops items below the one in progress, or a task list that gains tasks or drops unfinished ones (while no report leads the countdown). Finishing items, ticking tasks or clearing done ones is progress, not a change.
 - **A drift** is when the estimate has moved far enough on its own (the pace, a long command) that the bar is more than 10 points off that share. The bar is put back then too. Smaller drifts are left alone, so the bar does not jitter with every round.
 
-On the terminal, a bar that moves back drops at once, and the part it gave back stays amber for a moment, then drains away. A bar that moves forward eases up, and the part it gained glows, then fades. The desktop draws the same in its SVG. For 5 seconds the label names the change, `+2 items`, `−1 task` or `re-planned` (for both), with `↑` in amber when the estimate grew or `↓` in green when the bar moved forward. On a narrow terminal the change is dropped from the label before the range is.
+On the terminal, a bar that moves back drops at once, and the part it gave back stays amber for a moment, then drains away. A bar that moves forward eases up, and the part it gained glows, then fades. The desktop shows the same spans at its redraws, once a second: the part given back in amber, the part gained in a lighter tint, both gone within a second or two. For 5 seconds the label names the change, `+2 items`, `−1 task` or `re-planned` (for both), with `↑` in amber when the estimate grew or `↓` in green when the bar moved forward. On a narrow terminal the change is dropped from the label before the range is.
 
 The summary's `⏱` line still compares the first estimate with how long the turn took, but once the plan has changed, that gap is mostly the work that was added, so the line says so. It adds how many items the first estimate was for, how many re-plans there were (the line leaves the count out after just one) with the items they added and dropped in all, and the estimate the last re-plan led to, as time left at the point it came:
 
@@ -171,7 +171,7 @@ To make the band your only task view, hide Claude Code's own list with `ctrl+t` 
 
 ## Good to know
 
-- It draws in the terminal and in the desktop app. On the desktop the bar and spinner are vector drawings that animate themselves, and the finish lands at once instead of easing in. The VS Code extension and the mobile app have no band above the prompt, so they show nothing extra.
+- It draws in the terminal and in the desktop app. The desktop band is drawn as the app draws its own controls rather than in terminal characters: a slim bar as wide as the band, a turning spinner, small icons for each status and count, and smaller type for the counts and notes. Its bar moves on with each redraw, once a second, instead of shimmering, and the finish lands at once instead of easing in. The VS Code extension and the mobile app have no band above the prompt, so they show nothing extra.
 - Costs are estimates: each model step's tokens at Anthropic's list prices (the table at the top of [`hooks/frames.ts`](hooks/frames.ts)), subagents included. A model missing from the table adds nothing, and a plan's discount or a different provider's rate is not reflected.
 - The countdown is an estimate: early on it rests on few items and Claude's own sizing, and the summary's `⏱` line shows how far off it was, and how far the plan changed on the way.
 - A command's learned time includes any wait for you to approve it, so a run you approved slowly reads long until later runs push it out. A refused command is never learned.
@@ -196,7 +196,8 @@ claude plugin test ./claude-session-progress
 | [`hooks/eta.ts`](hooks/eta.ts) | The countdown: pace, each item's spread, the total, the fill, and what a loop learns |
 | [`hooks/report.ts`](hooks/report.ts) | The `progress` tool, its prompt line, and reading reports into a work list |
 | [`hooks/history.ts`](hooks/history.ts) | The countdown's samples in the mod's store |
-| [`hooks/frames.ts`](hooks/frames.ts) | Bar and spinner frames (terminal cells, desktop SVG), formatting |
+| [`hooks/frames.ts`](hooks/frames.ts) | Bar and spinner frames (terminal cells; the desktop bar's runs and spinner), formatting |
+| [`hooks/icons.ts`](hooks/icons.ts) | The desktop band's icons, as small SVG images (line icons adapted from [Lucide](https://lucide.dev), ISC) |
 | [`types/index.d.ts`](types/index.d.ts) | The mod's state contract |
 | [`tests/`](tests) | Behaviour tests, run with `claude plugin test` |
 
