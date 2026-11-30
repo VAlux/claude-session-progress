@@ -126,7 +126,7 @@ async function waitingTurn($: Engine, on: On, n: number, isBackground = false) {
   return { clock, ids, release, calls }
 }
 
-/** Everything a band shows: its elements' text and the terminal's bars read back; and the desktop bar's fill, out of 1000. */
+/** Everything a band shows: its elements' text and the terminal's bars read back; and the desktop bar's fill, in percent. */
 async function seen($: Engine, surface: 'terminal' | 'desktop', isWorking = true) {
   const ui = await $.ui.mount({
     plugin: PLUGIN,
@@ -136,11 +136,17 @@ async function seen($: Engine, surface: 'terminal' | 'desktop', isWorking = true
   })
   const texts = (await ui.findAll({})).map(el => el.text)
   const bars = (await ui.findAll({ type: 'Raster' })).map(bar => rasterText(String(bar.props.cells)))
-  const svgs = (await ui.findAll({ type: 'Svg' })).map(svg => ({ alt: String(svg.props.alt), source: String(svg.props.source) }))
+  const svgs = (await ui.findAll({ type: 'Svg' })).map(svg => String(svg.props.alt))
+  const fill = desktopFill(await ui.findAll({ type: 'Box' }))
   await ui.unmount()
-  const bar = svgs.find(svg => /^Progress/.test(svg.alt))
-  const fill = Number(/<rect width="(\d+)" height="6" rx="3" fill="url\(#f\)"/.exec(bar?.source ?? '')?.[1] ?? -1)
-  return { all: [...texts, ...bars, ...svgs.map(svg => svg.alt)], fill }
+  return { all: [...texts, ...bars, ...svgs], fill }
+}
+
+/** The desktop bar's fill in percent, read off its boxes: the fill and a span it just gained; -1 with no bar. */
+function desktopFill(boxes: readonly { key: string | undefined; props: Record<string, unknown> }[]): number {
+  if (!boxes.some(box => box.key === 'bar')) return -1
+  const runs = boxes.filter(box => box.key === 'bar-fill' || box.key === 'bar-gain')
+  return runs.reduce((sum, box) => sum + parseFloat(String(box.props.width)), 0)
 }
 /** The frames the terminal band takes over one second after it is drawn, by Raster key. */
 async function framesOf($: Engine, clock: Clock, view: { agentId?: string } = {}, isWorking = false) {
@@ -185,7 +191,7 @@ test("the bar fills by the share of subagents done while the main turn waits on 
   await $.turn.complete(done('a1', 40_000, 'a1'))
   await $.turn.complete(done('a2', 41_000, 'a2'))
   await clock.advance(1_000)
-  expect((await seen($, 'desktop')).fill).toBe(500)
+  expect((await seen($, 'desktop')).fill).toBe(50)
 })
 
 test("the wait's label is the longest countdown, though another subagent has none", async ($, on) => {
@@ -228,7 +234,7 @@ test('a turn that ended waiting on background subagents counts them done out of 
   const shown = await seen($, 'desktop', false)
   expect(has(shown, /Waiting for 1 subagent/)).toBe(true)
   expect(has(shown, /1\/2 subagents/)).toBe(true)
-  expect(shown.fill).toBe(500)
+  expect(shown.fill).toBe(50)
 })
 
 test('without the countdown, a wait still fills by subagents done and names no time', { options: { eta: 'off' } }, async ($, on) => {
@@ -236,7 +242,7 @@ test('without the countdown, a wait still fills by subagents done and names no t
   await $.turn.complete(done('a1', 40_000, 'a1'))
   await clock.advance(1_000)
   const shown = await seen($, 'desktop')
-  expect(shown.fill).toBe(500)
+  expect(shown.fill).toBe(50)
   expect(has(shown, /left/)).toBe(false)
 })
 
@@ -277,7 +283,7 @@ test("the wait carries on through Claude's short turns between subagents' answer
   const shown = await seen($, 'desktop', false)
   expect(has(shown, /Waiting for 2 subagents/)).toBe(true)
   expect(has(shown, /1\/3 subagents/)).toBe(true)
-  expect(shown.fill).toBe(333)
+  expect(shown.fill).toBe(33)
 })
 
 test("a quick turn's wait leaves no band once every subagent has answered", async ($, on) => {

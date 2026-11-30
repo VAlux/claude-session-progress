@@ -73,20 +73,33 @@ async function busyTurn($: Engine, on: On) {
 
 const texts = async (ui: Awaited<ReturnType<typeof mount>>) => (await ui.findAll({})).map(el => el.text)
 
+/** The alts of the desktop's icons inside the Box keyed `key`, in order. */
+const iconsIn = async (ui: Awaited<ReturnType<typeof mount>>, key: string) =>
+  ((await ui.find({ type: 'Box', key }))?.children ?? []).flatMap(child => {
+    const el = child as { type?: unknown; props?: { alt?: unknown } }
+    return el.type === 'Svg' ? [String(el.props?.alt)] : []
+  })
+
 for (const surface of ['terminal', 'desktop'] as const) {
   test(`${surface}: each stat is a button with its icon, and the files stat counts lines`, async ($, on) => {
     await busyTurn($, on)
     const ui = await mount($, surface, true)
-    for (const [key, text] of [
-      ['stat-tools', /^⚒ 6 tool calls$/],
-      ['stat-subagents', /^⑂ 1 subagent \(0 calls\)$/],
-      ['stat-files', /^✎ 2 files \+5 −1$/],
-      ['stat-reads', /^⌕ 2 read$/],
-      ['stat-steps', /^↻ 2 steps$/],
-      ['stat-errors', /^⚠ 1 error$/],
+    for (const [kind, glyph, text, alt] of [
+      ['tools', '⚒', '6 tool calls', 'Tool calls'],
+      ['subagents', '⑂', '1 subagent (0 calls)', 'Subagents'],
+      ['files', '✎', '2 files +5 −1', 'Files changed'],
+      ['reads', '⌕', '2 read', 'Files read'],
+      ['steps', '↻', '2 steps', 'Model steps'],
+      ['errors', '⚠', '1 error', 'Errors'],
     ] as const) {
-      const button = await ui.find({ type: 'Button', key })
-      expect(button?.text, key).toMatch(text)
+      const button = await ui.find({ type: 'Button', key: `stat-${kind}` })
+      if (surface === 'terminal') {
+        expect(button?.text, kind).toBe(`${glyph} ${text}`)
+      } else {
+        // The desktop draws the icon as an image beside the button: a button holds only text.
+        expect(button?.text, kind).toBe(text)
+        expect(await iconsIn(ui, `stat-box-${kind}`), kind).toEqual([alt])
+      }
     }
     await ui.unmount()
   })
@@ -98,9 +111,12 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
     await ui.press({ key: 'stat-files' })
     const files = await texts(ui)
-    expect(files.some(t => /^\s+a\.ts\s+\+2 −1$/.test(t)), 'a.ts with its lines').toBe(true)
-    expect(files.some(t => /^\s+notes\.md\s+\+3 −0$/.test(t)), 'a new file counts every line').toBe(true)
-    expect((await ui.find({ type: 'Button', key: 'stat-files' }))?.text).toMatch(/▾$/)
+    // The terminal pads the names into a column; the desktop's type is proportional, so it lists them as they are.
+    const row = (name: string, lines: string) => (surface === 'terminal' ? new RegExp(`^\\s+${name}\\s+${lines}$`) : new RegExp(`^${name} ${lines}$`))
+    expect(files.some(t => row('a\\.ts', '\\+2 −1').test(t)), 'a.ts with its lines').toBe(true)
+    expect(files.some(t => row('notes\\.md', '\\+3 −0').test(t)), 'a new file counts every line').toBe(true)
+    if (surface === 'terminal') expect((await ui.find({ type: 'Button', key: 'stat-files' }))?.text).toMatch(/▾$/)
+    else expect(await iconsIn(ui, 'stat-box-files'), 'its icon, then the open mark').toEqual(['Files changed', 'Open'])
 
     await ui.press({ key: 'stat-files' })
     expect((await texts(ui)).some(t => /notes\.md/.test(t)), 'closed again').toBe(false)

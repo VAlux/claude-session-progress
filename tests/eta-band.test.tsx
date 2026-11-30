@@ -128,12 +128,19 @@ async function seen($: Engine, surface: Surface, isWorking = true, columns = 80,
 }
 const has = (shown: { all: string[] }, re: RegExp) => shown.all.some(t => re.test(t))
 
-/** The desktop bar's filled width, out of 1000; -1 for a bar with nothing to measure. */
+/** The desktop bar's fill in percent, read off its boxes: the fill and a span it just gained; -1 with no bar. */
+function desktopFill(boxes: readonly { key: string | undefined; props: Record<string, unknown> }[]): number {
+  if (!boxes.some(box => box.key === 'bar')) return -1
+  const runs = boxes.filter(box => box.key === 'bar-fill' || box.key === 'bar-gain')
+  return runs.reduce((sum, box) => sum + parseFloat(String(box.props.width)), 0)
+}
+
+/** The desktop bar's filled width, in percent; -1 for a band with no bar. */
 async function fillWidth($: Engine) {
   const ui = await mountBand($, 'desktop', true, 80, {})
-  const bar = (await ui.findAll({ type: 'Svg' })).find(svg => /^Progress/.test(String(svg.props.alt)))
+  const fill = desktopFill(await ui.findAll({ type: 'Box' }))
   await ui.unmount()
-  return Number(/<rect width="(\d+)" height="6" rx="3" fill="url\(#f\)"/.exec(String(bar?.props.source))?.[1] ?? -1)
+  return fill
 }
 
 for (const surface of ['terminal', 'desktop'] as const) {
@@ -332,6 +339,25 @@ test('eta: off keeps the share done and draws no countdown', { options: { eta: '
   expect(has(shown, /left/)).toBe(false)
 })
 
+test('desktop: a redraw moves the fill alone and hands the page every image unchanged, so nothing on the band reloads', async ($, on) => {
+  const { clock } = await pacedTurn($, on)
+  await report($, { left: [MS.m, MS.s] })
+  await clock.advance(1_000)
+  const ui = await mountBand($, 'desktop', true, 80, {})
+  const images = async () =>
+    (await ui.findAll({ type: 'Svg' })).map(svg => ({ alt: String(svg.props.alt), source: String(svg.props.source), isInteractive: svg.props.isInteractive === true }))
+  const first = await images()
+  const fill = desktopFill(await ui.findAll({ type: 'Box' }))
+  await clock.advance(5_000) // five of the band's once-a-second redraws, the countdown's fill moving on
+  const later = await images()
+  const moved = desktopFill(await ui.findAll({ type: 'Box' }))
+  await ui.unmount()
+  expect(fill).toBeGreaterThan(0)
+  expect(moved, 'the fill moved on').toBeGreaterThan(fill)
+  expect(later, 'the same markup in every image').toEqual(first)
+  expect(first.filter(img => img.isInteractive).map(img => img.alt), 'the spinner alone is drawn in a frame').toEqual(['Working'])
+})
+
 test('a planned bar moves back when tasks are added, names them, and shows the span it gave back draining away', async ($, on) => {
   const { clock } = await pacedTurn($, on)
   await $.tool.call({ tool: 'TodoWrite', todos })
@@ -340,12 +366,17 @@ test('a planned bar moves back when tasks are added, names them, and shows the s
   expect(before).toBeGreaterThan(0)
   const more = ['Document', 'Release', 'Announce'].map(content => ({ content, status: 'pending' as const, activeForm: content }))
   await $.tool.call({ tool: 'TodoWrite', todos: [...todos, ...more] })
+  const drop = async () => {
+    const ui = await mountBand($, 'desktop', true, 80, {})
+    const box = (await ui.findAll({ type: 'Box' })).find(b => b.key === 'bar-drop')
+    await ui.unmount()
+    return box?.props
+  }
+  expect((await drop())?.backgroundColor, 'the span given back, in amber').toBe('#d8a64a')
   await clock.advance(1_000)
   expect(await fillWidth($)).toBeLessThan(before)
-  const ui = await mountBand($, 'desktop', true, 80, {})
-  const bar = String((await ui.findAll({ type: 'Svg' })).find(svg => /^Progress/.test(String(svg.props.alt)))?.props.source)
-  await ui.unmount()
-  expect(bar, 'the span given back, in amber, draining').toMatch(/fill="#d8a64a"[^>]*><animate attributeName="width"/)
+  await clock.advance(1_000)
+  expect(await drop(), 'drained away').toBeUndefined()
   expect(has(await seen($, 'desktop'), /\+3 tasks · ~\d+m left/)).toBe(true)
   await clock.advance(6_000)
   expect(has(await seen($, 'desktop'), /\+3 tasks/), 'the note goes with the ↑').toBe(false)
@@ -448,7 +479,8 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await clock.advance(1_000)
     const shown = await seen($, surface, true, 80, { agentId: 'a1' })
     expect(has(shown, /~1m 20s left/)).toBe(true)
-    expect(has(shown, /◐ fix the parser/)).toBe(true)
+    if (surface === 'terminal') expect(has(shown, /◐ fix the parser/)).toBe(true)
+    else expect(has(shown, /^fix the parser$/) && has(shown, /^In progress$/), 'its row, with the in-progress icon').toBe(true)
     expect(has(shown, /0\/2 items/)).toBe(true)
   })
 
