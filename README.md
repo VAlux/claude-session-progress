@@ -30,32 +30,32 @@ The desktop app's Code tab has no `/plugin` command. Install it from a terminal 
 
 Ask Claude for something that takes a while, say *"Implement plan.md step by step"*, and after a few seconds a band appears above the prompt:
 
-<img src="docs/band-live.png" alt="The live band: the step in progress, a bar with ~20s left, counts of tool calls, files, reads, steps and tokens with their cost, and the reported items ticked off below" width="900">
+<img src="docs/band-live.png" alt="The live band: the step in progress, a bar with ~50s left, counts of calls, rounds, files and reads, the cost and tokens on the right, and the reported items ticked off below" width="900">
 
 Read it top to bottom:
 
-- **`Exit with status 1 and a clear message when the file is missing`**: the step Claude is on now, as Claude reported it.
-- **`2/6 items · 12s`**: how many of the reported items are done, and how long the turn has run.
-- **The bar and `~20s left`**: how much of the work is behind it, and the countdown for the rest.
-- **`⚒ 4 calls  ↻ 2 rounds  ✎ 2 files +32 −2  ⌕ 1 read`**, on the left: what the turn has done so far: tool calls, rounds (model requests), files changed with lines added and removed, and files read. Each number is drawn bright and its unit dim.
-- **`⇅ $0.09 · 64k in · 746 out`**, on the right where the bar ends: what it has cost so far, then the tokens in and out. Click any count to see the list behind it.
+- **`Write wordfreq.py counting`**: the step Claude is on now, as Claude reported it.
+- **`2/7 items · 13s`**: how many of the reported items are done, and how long the turn has run.
+- **The bar and `~50s left`**: how much of the work is behind it, and the countdown for the rest.
+- **`⚒ 3 calls  ↻ 2 rounds  ✎ 2 files +14 −1  ⌕ 1 read`**, on the left: what the turn has done so far: tool calls, rounds (model requests), files changed with lines added and removed, and files read. Each number is drawn bright and its unit dim.
+- **`⇅ $0.10 · 66k in · 1.2k out`**, on the right where the bar ends: what it has cost so far, then the tokens in and out. Click any count to see the list behind it.
 - A failed call shows in red at the right of the top row (`⚠ 1 failed`), next to the clock, rather than among the counts.
 - **`↳ editing plan.md`**: what is running right now.
 - **The steps**: ✓ done, ◐ in progress, ○ still to do.
 
 ### When it finishes
 
-<img src="docs/band-summary.png" alt="The summary: Task complete with a full green bar, the counts, the files changed with their line counts opened, tokens and cost, the tools used, and the first estimate against how long the turn took" width="900">
+<img src="docs/band-summary.png" alt="The summary: Task complete with a full green bar, then labelled rows: one failed call, four files changed with their line counts opened, the work, the cost and tokens, the tools used, and the first estimate against how long the turn took" width="900">
 
 The bar fills and turns green, and the band becomes a summary: `✓ Task complete`, then one labelled row per topic, in a fixed order:
 
 ```
 failed   1 call
-changed  4 files +93 −6
-work     12 calls · 8 rounds · 1 read · 6/6 tasks
-cost     $0.17 · 277k in (87% cached) · 3.4k out · claude-sonnet-5-5
-tools    Edit 6 · Write 3 · Bash 2 · Read 1
-time     estimated ~1m 40s · took 29s
+changed  4 files +156 −11
+work     15 calls · 10 rounds · 1 read
+cost     $0.22 · 367k in (89% cached) · 5.1k out · claude-sonnet-5-5
+tools    Edit 8 · Write 3 · Bash 3 · Read 1
+time     estimated ~20s for 2 items · took 38s · re-planned (+6 −1) → a few seconds left at 4s
 ```
 
 A row with nothing to say is left out, and from the second turn on a `session` row adds the session's totals. Each count is still a button that opens its list under its row. The summary goes away when you send your next prompt.
