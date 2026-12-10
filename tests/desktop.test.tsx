@@ -175,10 +175,12 @@ test('desktop: its marks and stats are icons, not the terminal glyphs', { option
   await $.tool.call({ tool: 'Read', file_path: '/tmp/a.ts' })
   await clock.advance(10_000)
   const ui = await mount($, 'desktop', true)
+  // At 80 columns rounds and reads fold behind `⋯ 2 more`: open them to see their icons too.
+  await ui.press({ key: 'stat-more' })
   const alts = (await images(ui)).map(img => img.alt)
   const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text).join('\n')
   await ui.unmount()
-  expect(alts).toEqual(expect.arrayContaining(['Working', 'Tool calls', 'Files read', 'Model steps']))
+  expect(alts).toEqual(expect.arrayContaining(['Working', 'Tool calls', 'Files read', 'Rounds']))
   expect(texts).not.toMatch(/[⚒⌕↻⇅↳]/)
 })
 

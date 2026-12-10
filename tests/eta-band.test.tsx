@@ -530,7 +530,7 @@ test('the summary compares the turn\'s time as first estimated with the time it 
   await clock.advance(60_000)
   await $.turn.complete(done('t1', 75_000))
   await clock.advance(2_000)
-  expect(has(await seen($, 'terminal', false), /^⏱ estimated ~1m 30s · took 1m 15s$/)).toBe(true)
+  expect(has(await seen($, 'terminal', false), /^estimated ~1m 30s · took 1m 15s$/)).toBe(true)
 })
 
 test('after a re-plan the summary also says what the first estimate was for, what was added, and the last estimate', async ($, on) => {
@@ -542,7 +542,7 @@ test('after a re-plan the summary also says what the first estimate was for, wha
   await $.turn.complete(done('t1', 105_000))
   await clock.advance(2_000)
   const shown = await seen($, 'terminal', false)
-  expect(has(shown, /^⏱ estimated ~1m 30s for 2 items · took 1m 45s · re-planned \(\+2\) → (~[^·]+|a few seconds) left at 40s$/)).toBe(true)
+  expect(has(shown, /^estimated ~1m 30s for 2 items · took 1m 45s · re-planned \(\+2\) → (~[^·]+|a few seconds) left at 40s$/)).toBe(true)
 })
 
 /** `n` past turns first estimated at 1m (40 s–1m 30s), before calibration existed, that each took 2m. */
@@ -580,7 +580,7 @@ test("the summary's estimate is the calibrated one the band showed", async ($, o
   await $.turn.complete(done('t1', 75_000))
   await clock.advance(2_000)
   // 80 s raw at the first look, times 2^(5/6), from 10 s in: about 2m 33s, read as ~3m.
-  expect(has(await seen($, 'terminal', false), /^⏱ estimated ~3m/)).toBe(true)
+  expect(has(await seen($, 'terminal', false), /^estimated ~3m/)).toBe(true)
 })
 
 /** A store in memory, as `mock.store` keeps one, holding `entries` at the start; it also hands back the last row the mod wrote to its log. */

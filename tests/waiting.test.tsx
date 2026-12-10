@@ -317,7 +317,7 @@ test("a subagent's own turn start does not restart the main turn", async ($, on)
   await $.turn.start({ text: 'Again.', turnId: 'a1-turn-2', agentId: 'a1' } as never)
   await clock.advance(1_000)
   const shown = await seen($, 'terminal')
-  expect(has(shown, /2 tool calls/)).toBe(true)
+  expect(has(shown, /2 calls/)).toBe(true)
   expect(has(shown, /1m 01s/), "the main turn's clock").toBe(true)
 })
 
