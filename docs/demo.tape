@@ -36,24 +36,27 @@ Sleep 7s
 Show
 
 # Turn 1: the live band. Open the tool calls, then the files, with the keyboard
-# (VHS has no mouse): ctrl+x tab focuses the band, tab moves between counts.
+# (VHS has no mouse): ctrl+x tab focuses the band's first count, tab moves between
+# counts in their order (calls, rounds, files, reads, then the cost).
 Type "Implement plan.md step by step, ticking each box when its step is done."
 Sleep 600ms
 Enter
-Sleep 7s
+Sleep 10s
 Ctrl+X
 Tab
 Sleep 500ms
 Enter
 Sleep 5s
 Tab
+Tab
 Sleep 500ms
 Enter
 Sleep 5s
-Sleep 14s
+# Turn 1 takes about 45 s: wait it out, so the next keys reach the summary.
+Sleep 37s
 
-# The summary: files, then the failed calls, three counts on (reads, model steps,
-# failed calls): Claude always reads plan.md, so the reads count is there.
+# The summary: its ledger starts with the failed row, then the changed one, so
+# open the files a tab on, then focus the band again and open the failed calls.
 Ctrl+X
 Tab
 Sleep 500ms
@@ -61,8 +64,9 @@ Tab
 Sleep 500ms
 Enter
 Sleep 5s
-Tab
-Tab
+Escape
+Sleep 300ms
+Ctrl+X
 Tab
 Sleep 500ms
 Enter
