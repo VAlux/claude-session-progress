@@ -226,6 +226,8 @@ declare module 'claude-code' {
       openStat: StatKind | null
       /** The open stat lists everything, not its latest few: set by pressing its `+N earlier` row. */
       showAll: boolean
+      /** The counts a narrow band folds are open on a row of their own: set by pressing its `⋯ N more` button. */
+      showFolded: boolean
       /** The main turn's countdown: made at `turn.start`, kept past its end while it waits on subagents. */
       eta: EtaTurn | null
       /**

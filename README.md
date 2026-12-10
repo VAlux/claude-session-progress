@@ -37,7 +37,9 @@ Read it top to bottom:
 - **`Exit with status 1 and a clear message when the file is missing`**: the step Claude is on now, as Claude reported it.
 - **`2/6 items · 12s`**: how many of the reported items are done, and how long the turn has run.
 - **The bar and `~20s left`**: how much of the work is behind it, and the countdown for the rest.
-- **`⚒ 4 tool calls  ✎ 2 files +32 −2  ⌕ 1 read  ↻ 2 steps  ⇅ 64k↑ 746↓ · $0.09`**: what the turn has done so far: tool calls, files changed with lines added and removed, files read, model requests, and tokens in and out with what they cost. Click any of them to see the list behind it.
+- **`⚒ 4 calls  ↻ 2 rounds  ✎ 2 files +32 −2  ⌕ 1 read`**, on the left: what the turn has done so far: tool calls, rounds (model requests), files changed with lines added and removed, and files read. Each number is drawn bright and its unit dim.
+- **`⇅ $0.09 · 64k in · 746 out`**, on the right where the bar ends: what it has cost so far, then the tokens in and out. Click any count to see the list behind it.
+- A failed call shows in red at the right of the top row (`⚠ 1 failed`), next to the clock, rather than among the counts.
 - **`↳ editing plan.md`**: what is running right now.
 - **The steps**: ✓ done, ◐ in progress, ○ still to do.
 
@@ -45,7 +47,18 @@ Read it top to bottom:
 
 <img src="docs/band-summary.png" alt="The summary: Task complete with a full green bar, the counts, the files changed with their line counts opened, tokens and cost, the tools used, and the first estimate against how long the turn took" width="900">
 
-The bar fills and turns green, and the band becomes a summary: `✓ Task complete`, 12 tool calls, 4 files changed (opened here, so each file shows its own `+30 −0`), one failed call to look into, 277k tokens in (87% of them from the cache) and 3.4k out for **$0.17**, the model, the tools it used most, and a last line comparing the first estimate with how long the turn took. It goes away when you send your next prompt.
+The bar fills and turns green, and the band becomes a summary: `✓ Task complete`, then one labelled row per topic, in a fixed order:
+
+```
+failed   1 call
+changed  4 files +93 −6
+work     12 calls · 8 rounds · 1 read · 6/6 tasks
+cost     $0.17 · 277k in (87% cached) · 3.4k out · claude-sonnet-5-5
+tools    Edit 6 · Write 3 · Bash 2 · Read 1
+time     estimated ~1m 40s · took 29s
+```
+
+A row with nothing to say is left out, and from the second turn on a `session` row adds the session's totals. Each count is still a button that opens its list under its row. The summary goes away when you send your next prompt.
 
 ### How the countdown is worked out
 
@@ -70,13 +83,14 @@ Nothing is sent anywhere: what it learns stays in a small file under your Claude
 
 | | |
 | --- | --- |
-| **While Claude works** | A pulsing spinner and the step Claude is on, an animated bar, elapsed time, and a row of counts, each with its own icon: ⚒ tool calls, ⑂ subagents, ✎ files changed with the lines added and removed, ⌕ files read, ↻ model steps, ⇅ tokens with their estimated cost in USD, and ⚠ errors. Below them, what is running right now. |
+| **While Claude works** | A pulsing spinner and the step Claude is on, an animated bar, elapsed time, and a row of counts, each with its own icon. On the left, the work: ⚒ calls, ⑂ subagents, ↻ rounds (model requests), ✎ files changed with the lines added and removed, ⌕ files read. On the right, ⇅ the estimated cost in USD, then tokens in and out. A failure (⚠) sits in red at the right of the top row. Below them, what is running right now. |
 | **When you click a count** | Its details open under the row (see [Details](#details)). Click it again to close them. |
 | **When the steps are known** | The headline names the step in progress, and the bar moves toward the end as the countdown runs down. The items Claude reports are listed under the bar with ✓ done, ◐ in progress and ○ to do. A task list's are not, because Claude Code already draws its own. |
 | **How long is left** | Once Claude has said what is left, the bar's label counts it down: `~4m left (3–6m)`, then `~1m 30s left`, then `a few seconds left`. It turns amber with `↑` for a few seconds when the estimate grows. When the plan changes, the bar moves to where the new estimate puts it, back or forward, and the label names the change (`+2 items · ~6m left ↑`). See [When the plan changes](#when-the-plan-changes). |
 | **When Claude waits on subagents** | While the only calls Claude is waiting on are the subagents it started this turn, and after a turn that ends while they still run, the headline says *Waiting for N subagents* (not *Task complete*) and the head row counts them done out of started: `2/5 subagents`. With two or more, the bar fills by that share, moving on as each one answers, and its label is the longest countdown among those still running. One with no countdown yet does not hide the others', and with none at all the label is empty. A single subagent's wait follows its own countdown instead. Subagents an earlier turn started are not counted, unless the turn has ended with them still running. A turn that sends subagents to the background and ends at once gets the band too, 8 seconds in for two or more subagents (as for a plan of two or more steps) and 20 for one. It stays through Claude's short turns between their answers and goes away when the last one answers. |
 | **In a subagent's transcript** | Open a subagent from the tasks list and the band follows that subagent alone: its current task or activity, its own task list or report, its countdown and bar, its tool calls, files, tokens and time. When it answers, the band says *Subagent complete*. A subagent the band never saw (one that started before the mod loaded) gets no band, rather than the main one's. |
-| **When it finishes** | The bar fills and turns green, or amber if you interrupted it, or red on an error. The summary lists work done, tokens in and out with the cache share, the estimated cost of the task in USD, the model and the most-used tools, how long the first estimate said the turn would take against how long it took (`⏱ estimated ~7m (4–10m) · took 7m 40s`, when the turn had a countdown and ended with nothing left running; after a re-plan it also says what changed, see [When the plan changes](#when-the-plan-changes)), and, from the second turn on, one line of totals for the session, cost included. It leaves the turn's time to Claude Code's own closing line (`Brewed for 5m 59s`). |
+| **When the band is narrow** | From 70 to 99 columns, rounds and reads fold behind one `⋯ 2 more` button that opens them on a row of their own, and the output tokens drop. Under 70 columns each count is its icon and number, subagents fold too, and the top row keeps only the clock. A failure is never folded. |
+| **When it finishes** | The bar fills and turns green, or amber if you interrupted it, or red on an error. The summary is a ledger of labelled rows: `failed`, `changed`, `work` (calls, subagents, rounds, reads, tasks), `cost` (the estimated cost in USD, tokens in and out with the cache share, the model), `tools` (the most-used ones), `time`, how long the first estimate said the turn would take against how long it took (`estimated ~7m (4–10m) · took 7m 40s`, when the turn had a countdown and ended with nothing left running; after a re-plan it also says what changed, see [When the plan changes](#when-the-plan-changes)), and, from the second turn on, a `session` row of totals, cost included. It leaves the turn's time to Claude Code's own closing line (`Brewed for 5m 59s`). |
 | **On your next prompt** | The summary goes away. |
 
 ## Details
@@ -85,13 +99,13 @@ Each count under the bar is a button. Click it, or focus the band with `ctrl+x t
 
 | Count | What it lists |
 | --- | --- |
-| ⚒ tool calls | A tally by tool, then the latest calls: ✓ done, ◐ running, ✗ failed (with why), and how long each took |
+| ⚒ calls | A tally by tool, then the latest calls: ✓ done, ◐ running, ✗ failed (with why), and how long each took |
 | ⑂ subagents | Each subagent the turn started: its description and type, its calls, output tokens and time, and what it is doing now |
 | ✎ files | Each file changed, by name, with the lines added and removed (`a.ts  +12 −3`). Two files with one name show their folder too. Shell commands that changed files they don't name are listed first (`+ shell changes it can't name: git merge`) |
 | ⌕ read | The files read, side by side |
-| ↻ steps | Time spent in the model and in tools, then each model request: the tools it called, its tokens and its time |
+| ↻ rounds | Time spent in the model and in tools, then each model request: the tools it called, its tokens and its time |
 | ⇅ tokens | The estimated cost, input split into fresh, cache read and cache write, output per step, the context at the last step, and the model |
-| ⚠ errors | Each failed call, a subagent's marked with ⑂, and why it failed |
+| ⚠ failed | Each failed call, a subagent's marked with ⑂, and why it failed |
 | ☰ tasks | In the summary: the task list, with ✓ ◐ ○ |
 
 A list shows its latest rows, with a `+N earlier` (or `+N more`) row when others do not fit. Press that row to list them all, up to the room the band has, and press `▴ show fewer` to go back. Closing the list or opening another one starts it capped again.
@@ -129,10 +143,10 @@ The bar stands for the share of the turn done, were the estimate right: the time
 
 On the terminal, a bar that moves back drops at once, and the part it gave back stays amber for a moment, then drains away. A bar that moves forward eases up, and the part it gained glows, then fades. The desktop shows the same spans at its redraws, once a second: the part given back in amber, the part gained in a lighter tint, both gone within a second or two. For 5 seconds the label names the change, `+2 items`, `−1 task` or `re-planned` (for both), with `↑` in amber when the estimate grew or `↓` in green when the bar moved forward. On a narrow terminal the change is dropped from the label before the range is.
 
-The summary's `⏱` line still compares the first estimate with how long the turn took, but once the plan has changed, that gap is mostly the work that was added, so the line says so. It adds how many items the first estimate was for, how many re-plans there were (the line leaves the count out after just one) with the items they added and dropped in all, and the estimate the last re-plan led to, as time left at the point it came:
+The summary's `time` row still compares the first estimate with how long the turn took, but once the plan has changed, that gap is mostly the work that was added, so the line says so. It adds how many items the first estimate was for, how many re-plans there were (the line leaves the count out after just one) with the items they added and dropped in all, and the estimate the last re-plan led to, as time left at the point it came:
 
 ```
-⏱ estimated ~2m for 3 items · took 17m 00s · re-planned 2× (+7 −1) → ~4m left at 13m 00s
+time     estimated ~2m for 3 items · took 17m 00s · re-planned 2× (+7 −1) → ~4m left at 13m 00s
 ```
 
 A plan change the first estimate already covered (one made before there was any estimate) is not counted. Without re-plans the line reads as it always has. The log the countdown checks itself against keeps the first estimate either way, since work that turns up later is part of what it learns to expect.
@@ -173,7 +187,7 @@ To make the band your only task view, hide Claude Code's own list with `ctrl+t` 
 
 - It draws in the terminal and in the desktop app. The desktop band is drawn as the app draws its own controls rather than in terminal characters: a slim bar as wide as the band, a turning spinner, small icons for each status and count, and smaller type for the counts and notes. Its bar moves on with each redraw, once a second, instead of shimmering, and the finish lands at once instead of easing in. The VS Code extension and the mobile app have no band above the prompt, so they show nothing extra.
 - Costs are estimates: each model step's tokens at Anthropic's list prices (the table at the top of [`hooks/frames.ts`](hooks/frames.ts)), subagents included. A model missing from the table adds nothing, and a plan's discount or a different provider's rate is not reflected.
-- The countdown is an estimate: early on it rests on few items and Claude's own sizing, and the summary's `⏱` line shows how far off it was, and how far the plan changed on the way.
+- The countdown is an estimate: early on it rests on few items and Claude's own sizing, and the summary's `time` row shows how far off it was, and how far the plan changed on the way.
 - A command's learned time includes any wait for you to approve it, so a run you approved slowly reads long until later runs push it out. A refused command is never learned.
 - Collapse the band at any time with `ctrl+x ctrl+a`, or with the `[-]` mark at its right edge; Claude Code's spinner line comes back until you open it again.
 - A bug in the mod never blocks a tool call: its tool hook passes the call through if it fails.

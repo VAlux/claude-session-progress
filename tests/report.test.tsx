@@ -124,7 +124,7 @@ test('a report is not counted as a tool call', async ($, on) => {
   })
   const texts = (await ui.findAll({})).map(el => el.text)
   await ui.unmount()
-  expect(texts.some(t => /^⚒ 3 tool calls$/.test(t))).toBe(true)
+  expect(texts.some(t => /^⚒ 3 calls$/.test(t))).toBe(true)
 })
 
 test('a report is read leniently: trimmed, clamped, sizes checked, a command winning over a size', () => {

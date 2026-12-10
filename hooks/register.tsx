@@ -94,6 +94,7 @@ const tick = atom({ plugin: 'session-progress', key: 'tick' } as const, 0)
 const agents = atom({ plugin: 'session-progress', key: 'agents' } as const, [])
 const openStat = atom({ plugin: 'session-progress', key: 'openStat' } as const, null)
 const showAll = atom({ plugin: 'session-progress', key: 'showAll' } as const, false)
+const showFolded = atom({ plugin: 'session-progress', key: 'showFolded' } as const, false)
 const etaTurn = atom({ plugin: 'session-progress', key: 'eta' } as const, null)
 const waitSince = atom({ plugin: 'session-progress', key: 'waitSince' } as const, null)
 
@@ -125,6 +126,8 @@ const SPINNER_KEY = 'spin'
 const BAR_KEY = 'bar'
 const MAX_TASK_ROWS = 5
 const MAX_DETAIL_ROWS = 8
+// The summary ledger's label column, in cells: its longest label and a space after it.
+const LEDGER_LABEL = 9
 // A subagent's band draws its own Raster keys, so the main bar's frame loop never paints into it.
 const AGENT_SPINNER_KEY = 'agent-spin'
 const AGENT_BAR_KEY = 'agent-bar'
@@ -242,7 +245,7 @@ const ICON_ALTS: Record<IconName, string> = {
   subagents: 'Subagents',
   files: 'Files changed',
   reads: 'Files read',
-  steps: 'Model steps',
+  steps: 'Rounds',
   tokens: 'Tokens',
   errors: 'Errors',
   tasks: 'Tasks',
@@ -697,20 +700,66 @@ function applyPlanTool(list: Task[], e: { tool: string } & Record<string, unknow
   return list
 }
 
-/** One count under the bar, drawn with its kind's icon; pressed, it opens that kind's details. */
-type Stat = { kind: StatKind; text: string; color?: Color; lines?: { added: number; removed: number } }
+/**
+ * One count under the bar, drawn with its kind's icon; pressed, it opens that kind's details. Its number (`value`) is drawn at full
+ * strength, bold when `isStrong`, and its `unit` dim after it; a count with no number is its unit alone.
+ */
+type Stat = { kind: StatKind; value: string | null; unit: string; color?: Color; isStrong?: boolean; lines?: { added: number; removed: number } }
 
-const stat = (kind: StatKind, text: string, color?: Color): Stat => (color === undefined ? { kind, text } : { kind, text, color })
+const stat = (kind: StatKind, value: string | number | null, unit: string, color?: Color): Stat => {
+  const s: Stat = { kind, value: value === null ? null : String(value), unit }
+  if (color !== undefined) s.color = color
+  return s
+}
+
+/** The unit for `n` of a thing: its singular for one, else its plural. */
+const unitOf = (n: number, one: string, many = `${one}s`) => (n === 1 ? one : many)
+
+/**
+ * How much of the live row the band's width holds: every count with its unit, from 100 columns; rounds and reads folded behind one
+ * button and the output tokens dropped, from 70; below that each count is its glyph and number, and subagents fold too.
+ */
+export type Tier = 'full' | 'medium' | 'narrow'
+export const tierOf = (columns: number): Tier => (columns >= 100 ? 'full' : columns >= 70 ? 'medium' : 'narrow')
+/** What each width folds, last in the priority order first: failures › files › cost › calls › subagents › rounds › reads. */
+const FOLDS: Record<Tier, readonly StatKind[]> = { full: [], medium: ['steps', 'reads'], narrow: ['subagents', 'steps', 'reads'] }
 
 /** Files changed, with the lines added and removed where every write could be measured. */
 export function filesStat(detail: Detail, count = detail.files.length): Stat {
   // A shell command that changed files it did not name: the count is a floor, and its lines are not the turn's.
   const isShell = (detail.shellEdits?.length ?? 0) > 0
-  if (isShell) return stat('files', count === 0 ? 'files changed by shell' : `${plural(count, 'file')} changed (+ shell edits)`)
+  if (isShell) return count === 0 ? stat('files', null, 'files changed by shell') : stat('files', count, `${unitOf(count, 'file')} changed (+ shell edits)`)
   const measured = detail.files.length > 0 && detail.files.every(f => f.added !== null && f.removed !== null)
-  if (!measured) return stat('files', `${plural(count, 'file')} changed`)
+  if (!measured) return stat('files', count, `${unitOf(count, 'file')} changed`)
   const lines = detail.files.reduce((sum, f) => ({ added: sum.added + (f.added ?? 0), removed: sum.removed + (f.removed ?? 0) }), { added: 0, removed: 0 })
-  return { kind: 'files', text: plural(count, 'file'), lines }
+  return { ...stat('files', count, unitOf(count, 'file')), lines }
+}
+
+/** The live row's counts: the work in its fixed order, the cost apart from it, and a failure, which the head row shows. */
+type LiveStats = { work: Stat[]; cost: Stat | null; alert: Stat | null }
+
+function liveStats(
+  run: { toolCalls: number; subagents?: number; subagentToolCalls?: number; steps: number; tokensIn: number; tokensOut: number; cost?: number; errors: number },
+  detail: Detail,
+  tier: Tier,
+  showSteps: boolean,
+): LiveStats {
+  const subagents = run.subagents ?? 0
+  const work = [
+    stat('tools', run.toolCalls, unitOf(run.toolCalls, 'call')),
+    subagents > 0 && stat('subagents', subagents, `${unitOf(subagents, 'subagent')} (${run.subagentToolCalls ?? 0} calls)`),
+    showSteps && stat('steps', run.steps, unitOf(run.steps, 'round')),
+    changedFiles(detail) && filesStat(detail),
+    detail.reads.length > 0 && stat('reads', detail.reads.length, 'read'),
+  ].filter((s): s is Stat => s !== false)
+  return { work, cost: run.tokensOut > 0 ? costStat(run.tokensIn, run.tokensOut, run.cost ?? 0, tier) : null, alert: run.errors > 0 ? stat('errors', run.errors, 'failed', 'error') : null }
+}
+
+/** Tokens and their cost, dollars first: the output tokens drop at medium width, and narrow keeps the dollars alone. */
+function costStat(tokensIn: number, tokensOut: number, cost: number, tier: Tier): Stat {
+  const tokenText = tier === 'full' ? `${tokens(tokensIn)} in · ${tokens(tokensOut)} out` : `${tokens(tokensIn)} in`
+  if (cost <= 0) return stat('tokens', null, tokenText)
+  return { ...stat('tokens', usd(cost), tier === 'narrow' ? '' : `· ${tokenText}`), isStrong: true }
 }
 
 type StepRows = 'auto' | 'always' | 'never'
@@ -1162,13 +1211,43 @@ export const register: Register = (on, options) => {
     const width = Math.max(20, e.props.bodyColumns)
     const opened = await read($, openStat)
     const isAll = await read($, showAll)
+    const isFolded = await read($, showFolded)
+    const tier = tierOf(e.props.bodyColumns)
     const marks = e.surface === 'terminal' ? terminalMarks($.ui.resolve(e), width) : desktopMarks($.ui.resolve(e))
     // The desktop's icons; null on the terminal, whose rows keep their glyphs and spacing as they always were.
     const icon = marks.icon
 
-    /** The head row: a mark, the title in `color`, and what is on the right (a count, the clock), if anything. */
-    const headRow = (lead: JSX.Element, title: string, color: Color, meta: string | null, truncate = true) =>
-      icon === null ? (
+    /** The head row: a mark, the title in `color`, and what is on the right (a failure, a count, the clock), if anything. */
+    const headRow = (lead: JSX.Element, title: string, color: Color, meta: string | null, truncate = true, alert: Stat | null = null) =>
+      alert !== null ? (
+        // A failure is status, not a count: it sits opposite the title, before the clock, as a button that opens the failed calls.
+        <Box key="head-row" flexDirection="row" justifyContent="space-between" alignItems="center" width={marks.rowWidth} columnGap={2}>
+          <Box flexDirection="row" alignItems="center" columnGap={icon === null ? 0 : 'xs'} flexShrink={1}>
+            {lead}
+            {icon === null ? (
+              <Text bold color={color} wrap="truncate-end">
+                {' '}
+                {title}
+              </Text>
+            ) : (
+              <Text weight="semibold" color={color} wrap="truncate-end">
+                {title}
+              </Text>
+            )}
+          </Box>
+          <Box flexDirection="row" alignItems="center" columnGap={2} flexShrink={0}>
+            {statButton(alert)}
+            {meta !== null &&
+              (icon === null ? (
+                <Text dimColor>{meta}</Text>
+              ) : (
+                <Text size="footnote" dimColor tabular>
+                  {meta}
+                </Text>
+              ))}
+          </Box>
+        </Box>
+      ) : icon === null ? (
         <Box key="head-row" flexDirection="row" justifyContent="space-between" width={marks.rowWidth}>
           <Box flexDirection="row" flexShrink={1}>
             {lead}
@@ -1295,52 +1374,130 @@ export const register: Register = (on, options) => {
     /** Each listed item's estimate, as its row's trail. */
     const trailsOf = (items: readonly { key: string; ms: number }[] | undefined) => Object.fromEntries((items ?? []).map(item => [item.key, etaValue(item.ms)]))
 
-    /** One stat as a Button that opens its details under the row, or closes them when they are open. */
-    const statButton = (stat: Stat) => {
+    /**
+     * One stat as a Button that opens its details under the row, or closes them when they are open: its number at full strength, its
+     * unit dim. `glyph` false leaves out its icon (a ledger row's label names it); `unit` false its unit, where it has a number.
+     */
+    const statButton = (stat: Stat, look: { glyph?: boolean; unit?: boolean } = {}) => {
       const isOpen = opened === stat.kind
       const iconColor = stat.color ?? (isOpen ? 'claude' : undefined)
+      const showGlyph = look.glyph ?? true
+      const showUnit = (look.unit ?? true) || stat.value === null
       const press = () => {
         void update($, showAll, () => false)
         void update($, openStat, now => (now === stat.kind ? null : stat.kind))
       }
+      const small = icon === null ? undefined : ('footnote' as const)
+      // A colored count (a failure) is drawn in its color whole; else its unit is dim, at full strength while its details are open.
+      const label: JSX.Element[] = []
+      if (stat.value !== null) {
+        label.push(
+          <Text key={`value-${stat.kind}`} size={small} color={stat.color} weight={stat.isStrong === true ? 'bold' : undefined}>
+            {stat.value}
+          </Text>,
+        )
+      }
+      if (showUnit && stat.unit !== '') {
+        const text = stat.value === null ? stat.unit : ` ${stat.unit}`
+        label.push(
+          stat.color !== undefined ? (
+            <Text key={`unit-${stat.kind}`} size={small} color={stat.color}>
+              {text}
+            </Text>
+          ) : (
+            <Text key={`unit-${stat.kind}`} size={small} dimColor={!isOpen}>
+              {text}
+            </Text>
+          ),
+        )
+      }
+      if (stat.lines !== undefined) {
+        label.push(
+          <Text key="added" size={small} color="success">{` +${stat.lines.added}`}</Text>,
+          <Text key="removed" size={small} color="error">{` −${stat.lines.removed}`}</Text>,
+        )
+      }
       if (icon !== null) {
-        const label: (string | JSX.Element)[] = [stat.text]
-        if (stat.lines !== undefined) {
-          label.push(' ', <Text key="added" color="success">{`+${stat.lines.added}`}</Text>, ' ', <Text key="removed" color="error">{`−${stat.lines.removed}`}</Text>)
-        }
         return (
           <Box key={`stat-box-${stat.kind}`} flexDirection="row" alignItems="center" columnGap="xs" flexShrink={0}>
-            {icon(`stat-icon-${stat.kind}`, stat.kind, iconColor)}
-            <Button key={`stat-${stat.kind}`} plain dimColor={!isOpen} onPress={press}>
-              <Text size="footnote">{label}</Text>
+            {showGlyph && icon(`stat-icon-${stat.kind}`, stat.kind, iconColor)}
+            <Button key={`stat-${stat.kind}`} plain onPress={press}>
+              {label}
             </Button>
             {isOpen && icon(`stat-open-${stat.kind}`, 'open', 'claude', 11)}
           </Box>
         )
       }
-      const parts: (string | JSX.Element)[] = [
-        iconColor === undefined ? <Text key="icon">{ICONS[stat.kind]}</Text> : <Text key="icon" color={iconColor}>{ICONS[stat.kind]}</Text>,
-        ` ${stat.text}`,
-      ]
-      if (stat.lines !== undefined) {
-        parts.push(' ', <Text key="added" color="success">{`+${stat.lines.added}`}</Text>, ' ', <Text key="removed" color="error">{`−${stat.lines.removed}`}</Text>)
+      const parts: JSX.Element[] = []
+      if (showGlyph) {
+        parts.push(
+          iconColor === undefined ? (
+            <Text key="icon" dimColor>{`${ICONS[stat.kind]} `}</Text>
+          ) : (
+            <Text key="icon" color={iconColor}>{`${ICONS[stat.kind]} `}</Text>
+          ),
+        )
       }
-      if (isOpen) parts.push(' ▾')
+      parts.push(...label)
+      if (isOpen) parts.push(<Text key="open" color="claude">{' ▾'}</Text>)
       return (
         <Box key={`stat-box-${stat.kind}`} flexShrink={0}>
-          <Button key={`stat-${stat.kind}`} plain dimColor={!isOpen} onPress={press}>
+          <Button key={`stat-${stat.kind}`} plain onPress={press}>
             {parts}
           </Button>
         </Box>
       )
     }
 
-    /** A row of stats, wrapping onto a second line rather than cutting one off. */
-    const statsRow = (key: string, items: readonly (Stat | false)[]) => (
-      <Box key={key} flexDirection="row" flexWrap="wrap" columnGap={2} width={marks.rowWidth}>
-        {items.filter((item): item is Stat => item !== false).map(statButton)}
-      </Box>
-    )
+    /** The button a narrow band folds its last counts behind; pressed, it opens them on a row of their own, or closes that row. */
+    const moreButton = (count: number, tier: Tier) => {
+      const press = () => {
+        void update($, showFolded, now => !now)
+        // Closing the row closes a folded count's details too: nothing would be left to press them shut.
+        if (isFolded) void update($, openStat, now => (now !== null && FOLDS[tier].includes(now) ? null : now))
+      }
+      const text = isFolded ? (tier === 'narrow' ? '▴' : '▴ fewer') : tier === 'narrow' ? `⋯ ${count}` : `⋯ ${count} more`
+      return (
+        <Box key="stat-box-more" flexShrink={0}>
+          <Button key="stat-more" plain dimColor onPress={press}>
+            {icon === null ? text : <Text size="footnote">{text}</Text>}
+          </Button>
+        </Box>
+      )
+    }
+
+    /**
+     * The live row: the work on the left in its fixed order, the cost on the right where the bar's label ends. What the width folds sits
+     * behind one `⋯ N more` button, and on a row of its own, units and all, while that is open. Returns the rows and the stats they draw.
+     */
+    const statsRows = (key: string, { work, cost }: LiveStats, tier: Tier): { rows: JSX.Element[]; drawn: Stat[] } => {
+      const folds = FOLDS[tier]
+      const shown = work.filter(s => !folds.includes(s.kind))
+      const folded = work.filter(s => folds.includes(s.kind))
+      const look = { unit: tier !== 'narrow' }
+      const rows = [
+        <Box key={key} flexDirection="row" justifyContent="space-between" columnGap={2} width={marks.rowWidth}>
+          <Box key={`${key}-work`} flexDirection="row" flexWrap="wrap" columnGap={2} flexShrink={1}>
+            {shown.map(s => statButton(s, look))}
+            {folded.length > 0 && moreButton(folded.length, tier)}
+          </Box>
+          {cost !== null && (
+            <Box key={`${key}-cost`} flexDirection="row" flexShrink={0}>
+              {statButton(cost)}
+            </Box>
+          )}
+        </Box>,
+      ]
+      const isOpenRow = isFolded && folded.length > 0
+      if (isOpenRow) {
+        rows.push(
+          <Box key={`${key}-folded`} flexDirection="row" flexWrap="wrap" columnGap={2} width={marks.rowWidth}>
+            {folded.map(s => statButton(s))}
+          </Box>,
+        )
+      }
+      return { rows, drawn: [...shown, ...(isOpenRow ? folded : []), ...(cost === null ? [] : [cost])] }
+    }
 
     /** The open stat's details, when this band draws that stat. */
     const detailRowsOf = (items: readonly (Stat | false)[], src: DetailSource, room: number) => {
@@ -1480,14 +1637,8 @@ export const register: Register = (on, options) => {
         sceneOf($, e.requestId, isDone ? { isMoving: false } : { isMoving: true, agentFrame: frame })
       }
       const detail = detailOf(run)
-      const stats = [
-        stat('tools', plural(run.toolCalls, 'tool call')),
-        changedFiles(detail) && filesStat(detail),
-        detail.reads.length > 0 && stat('reads', `${detail.reads.length} read`),
-        run.steps > 0 && stat('steps', plural(run.steps, 'step')),
-        run.tokensOut > 0 && stat('tokens', icon === null ? `${tokens(run.tokensIn)}↑ ${tokens(run.tokensOut)}↓` : `${tokens(run.tokensIn)} in · ${tokens(run.tokensOut)} out`),
-        run.errors > 0 && stat('errors', plural(run.errors, 'error'), 'error'),
-      ]
+      const counts = liveStats(run, detail, tier, run.steps > 0)
+      const statRows = statsRows('stats', counts, tier)
       const src: DetailSource = {
         detail,
         agents: [],
@@ -1505,14 +1656,18 @@ export const register: Register = (on, options) => {
           mark === null ? marks.spinner(AGENT_SPINNER_KEY, palette, t) : marks.mark(AGENT_SPINNER_KEY, mark, palette),
           headline,
           color,
-          `${run.description ?? run.type ?? 'subagent'} · ${list.length > 0 ? `${doneCount}/${list.length} ${usesWork ? 'items' : 'tasks'} · ` : ''}${duration(elapsed)}`,
+          tier === 'narrow'
+            ? duration(elapsed)
+            : `${run.description ?? run.type ?? 'subagent'} · ${list.length > 0 ? `${doneCount}/${list.length} ${usesWork ? 'items' : 'tasks'} · ` : ''}${duration(elapsed)}`,
+          true,
+          counts.alert,
         ),
         <Box key="bar-row" flexDirection="row" width={marks.rowWidth} flexShrink={0}>
           {marks.bar(AGENT_BAR_KEY, barWidth, progress, t, palette, { shimmer: !isDone, label, labelColor, jump })}
         </Box>,
-        statsRow('stats', stats),
+        ...statRows.rows,
       ]
-      rows.push(...detailRowsOf(stats, src, maxRows - rows.length - 1))
+      rows.push(...detailRowsOf([...statRows.drawn, counts.alert ?? false], src, maxRows - rows.length - 1))
       if (!isDone && run.running.length > 1) {
         rows.push(runningRow(`${plural(run.running.length, 'call')} running: ${run.running.map(r => r.label).join(', ')}`))
       } else if (!isDone && current !== undefined && run.lastActivity !== null) {
@@ -1628,19 +1783,8 @@ export const register: Register = (on, options) => {
         wait !== null ? `Waiting for ${plural(wait.pending, 'subagent')}` : (named ?? l.running[l.running.length - 1]?.label ?? l.lastActivity ?? 'Thinking')
       const done = list.filter(task => task.status === 'completed').length
       const detail = detailOf(l)
-      const stats = [
-        stat('tools', plural(l.toolCalls, 'tool call')),
-        l.subagents > 0 && stat('subagents', `${plural(l.subagents, 'subagent')} (${l.subagentToolCalls} calls)`),
-        changedFiles(detail) && filesStat(detail),
-        detail.reads.length > 0 && stat('reads', `${detail.reads.length} read`),
-        stat('steps', plural(l.steps, 'step')),
-        l.tokensOut > 0 &&
-          stat(
-            'tokens',
-            `${icon === null ? `${tokens(l.tokensIn)}↑ ${tokens(l.tokensOut)}↓` : `${tokens(l.tokensIn)} in · ${tokens(l.tokensOut)} out`}${(l.cost ?? 0) > 0 ? ` · ${usd(l.cost ?? 0)}` : ''}`,
-          ),
-        l.errors > 0 && stat('errors', plural(l.errors, 'error'), 'error'),
-      ]
+      const counts = liveStats(l, detail, tier, true)
+      const statRows = statsRows('stats', counts, tier)
       const src: DetailSource = {
         detail,
         agents: await read($, agents),
@@ -1659,15 +1803,18 @@ export const register: Register = (on, options) => {
           marks.spinner(SPINNER_KEY, ACCENT, t),
           headline,
           'claude',
-          `${wait !== null ? `${waitCount(wait)} · ` : list.length > 0 ? `${done}/${list.length} ${unit} · ` : ''}${duration(now - l.startedAt)}`,
+          // Narrow, the head keeps the clock alone: the step list under the bar already shows how far the items have got.
+          `${wait !== null ? `${waitCount(wait)} · ` : list.length > 0 && tier !== 'narrow' ? `${done}/${list.length} ${unit} · ` : ''}${duration(now - l.startedAt)}`,
+          true,
+          counts.alert,
         ),
         // A fixed width, as the head row has: in a band laid out narrower than bodyColumns the bar would be squeezed and its last cells wrap.
         <Box key="bar-row" flexDirection="row" width={marks.rowWidth} flexShrink={0}>
           {marks.bar(BAR_KEY, barWidth, progress === null ? null : isTerminal ? scene.shown : progress, t, ACCENT, { shimmer: true, label, labelColor, jump })}
         </Box>,
-        statsRow('stats', stats),
+        ...statRows.rows,
       ]
-      rows.push(...detailRowsOf(stats, src, maxRows - rows.length - 1))
+      rows.push(...detailRowsOf([...statRows.drawn, counts.alert ?? false], src, maxRows - rows.length - 1))
 
       if (l.running.length > 1) {
         rows.push(runningRow(`${plural(l.running.length, 'call')} running: ${l.running.map(r => r.label).join(', ')}`))
@@ -1744,16 +1891,21 @@ export const register: Register = (on, options) => {
     const cachePct = sum.tokensIn > 0 ? Math.round((sum.tokensCached / sum.tokensIn) * 100) : 0
 
     const detail = detailOf(sum)
-    const work = [
-      stat('tools', plural(sum.toolCalls, 'tool call')),
-      sum.subagents > 0 && stat('subagents', `${plural(sum.subagents, 'subagent')} (${sum.subagentToolCalls} calls)`),
-      (sum.files > 0 || changedFiles(detail)) && filesStat(detail, sum.files),
-      detail.reads.length > 0 && stat('reads', `${detail.reads.length} read`),
-      stat('steps', plural(sum.steps, 'model step')),
-      sum.tasksTotal > 0 && stat('tasks', `${sum.tasksDone}/${sum.tasksTotal} tasks done`),
-      sum.errors > 0 && stat('errors', plural(sum.errors, 'failed call'), 'error'),
-    ]
-    const usage = [stat('tokens', `${tokens(sum.tokensIn)} in (${cachePct}% cached) · ${tokens(sum.tokensOut)} out${(sum.cost ?? 0) > 0 ? ` · ${usd(sum.cost ?? 0)} this task` : ''}${sum.model ? ` · ${sum.model}` : ''}`)]
+    const cost = sum.cost ?? 0
+    const usageText = `${tokens(sum.tokensIn)} in (${cachePct}% cached) · ${tokens(sum.tokensOut)} out${sum.model ? ` · ${sum.model}` : ''}`
+    // The ledger's counts, row by row; a row with nothing to say is left out, never shown as zero.
+    const counts: Record<'failed' | 'changed' | 'work' | 'cost', Stat[]> = {
+      failed: sum.errors > 0 ? [stat('errors', sum.errors, unitOf(sum.errors, 'call'), 'error')] : [],
+      changed: sum.files > 0 || changedFiles(detail) ? [filesStat(detail, sum.files)] : [],
+      work: [
+        stat('tools', sum.toolCalls, unitOf(sum.toolCalls, 'call')),
+        sum.subagents > 0 && stat('subagents', sum.subagents, `${unitOf(sum.subagents, 'subagent')} (${sum.subagentToolCalls} calls)`),
+        stat('steps', sum.steps, unitOf(sum.steps, 'round')),
+        detail.reads.length > 0 && stat('reads', detail.reads.length, 'read'),
+        sum.tasksTotal > 0 && stat('tasks', `${sum.tasksDone}/${sum.tasksTotal}`, unitOf(sum.tasksTotal, 'task')),
+      ].filter((s): s is Stat => s !== false),
+      cost: [cost > 0 ? { ...stat('tokens', usd(cost), `· ${usageText}`), isStrong: true } : stat('tokens', null, usageText)],
+    }
     const src: DetailSource = {
       detail,
       agents: await read($, agents),
@@ -1766,57 +1918,73 @@ export const register: Register = (on, options) => {
       now,
       columns: width,
     }
-    // The open stat's details sit under the row it belongs to.
-    const workDetail = detailRowsOf(work, src, maxRows - 4)
-    const usageDetail = detailRowsOf(usage, src, maxRows - 4)
 
     // The whole turn's time, as the first estimate put it and as it went, and after re-plans what changed and the last estimate.
-    const etaLine = sum.eta === undefined ? null : accuracyLine(sum.eta)
+    const etaLine = sum.eta === undefined ? null : accuracyLine(sum.eta).replace(/^⏱ /, '')
     // After one turn the session's totals are that turn's.
     const sessionText =
       total.turns > 1
         ? `${plural(total.turns, 'turn')} · ${duration(total.totalMs)} · ${tokens(total.tokensIn)} in · ${tokens(total.tokensOut)} out · ${(total.cost ?? 0) > 0 ? `${usd(total.cost ?? 0)} · ` : ''}${plural(total.toolCalls, 'call')}`
         : null
-    /** A desktop footer line: its icon, then its text small and dim. */
-    const noteRow = (key: string, name: IconName, text: string, draw: NonNullable<Marks['icon']>) => (
-      <Box key={key} flexDirection="row" alignItems="center" columnGap="xs" width="100%">
-        {draw(`${key}-icon`, name, undefined)}
-        <Box flexShrink={1}>
-          <Text size="footnote" dimColor wrap="truncate-end">
-            {text}
-          </Text>
+    const toolsText = sum.topTools.length > 0 ? sum.topTools.map(([tool, n]) => `${tool} ${n}`).join(' · ') : null
+
+    /** One ledger row: its label in a fixed column, then its counts joined by dots, or its text. */
+    const ledgerRow = (name: string, body: Stat[] | string) => {
+      const values: JSX.Element[] = []
+      if (typeof body === 'string') {
+        values.push(
+          icon === null ? (
+            <Text key={`ledger-${name}-text`} dimColor wrap="truncate-end">
+              {body}
+            </Text>
+          ) : (
+            <Text key={`ledger-${name}-text`} size="footnote" dimColor wrap="truncate-end">
+              {body}
+            </Text>
+          ),
+        )
+      } else {
+        body.forEach((s, i) => {
+          if (i > 0) {
+            values.push(
+              <Text key={`ledger-${name}-sep-${i}`} size={icon === null ? undefined : 'footnote'} dimColor>
+                {' · '}
+              </Text>,
+            )
+          }
+          values.push(statButton(s, { glyph: false }))
+        })
+      }
+      return (
+        <Box key={`ledger-${name}`} flexDirection="row" alignItems="center" width={marks.rowWidth}>
+          <Box flexShrink={0} minWidth={LEDGER_LABEL}>
+            {icon === null ? (
+              <Text key={`ledger-${name}-label`} color={name === 'failed' ? 'error' : undefined} dimColor={name !== 'failed'}>
+                {name.padEnd(LEDGER_LABEL)}
+              </Text>
+            ) : (
+              <Text key={`ledger-${name}-label`} size="footnote" color={name === 'failed' ? 'error' : undefined} dimColor={name !== 'failed'}>
+                {name}
+              </Text>
+            )}
+          </Box>
+          <Box flexDirection="row" flexWrap="wrap" alignItems="center" flexShrink={1}>
+            {values}
+          </Box>
         </Box>
-      </Box>
-    )
-    const footer: JSX.Element[] = []
-    if (icon === null) {
-      if (sum.topTools.length > 0) {
-        footer.push(
-          <Text key="tools" dimColor wrap="truncate-end">
-            {sum.topTools.map(([tool, n]) => `${tool} ${n}`).join('  ')}
-          </Text>,
-        )
-      }
-      if (etaLine !== null) {
-        footer.push(
-          <Text key="eta" dimColor wrap="truncate-end">
-            {etaLine}
-          </Text>,
-        )
-      }
-      if (sessionText !== null) {
-        footer.push(
-          <Text key="session" dimColor wrap="truncate-end">
-            {`Σ session: ${sessionText}`}
-          </Text>,
-        )
-      }
-    } else {
-      if (sum.topTools.length > 0) footer.push(noteRow('tools', 'tools', sum.topTools.map(([tool, n]) => `${tool} ${n}`).join(' · '), icon))
-      // The timer icon stands for the terminal's `⏱`.
-      if (etaLine !== null) footer.push(noteRow('eta', 'timer', capitalize(etaLine.replace(/^⏱ /, '')), icon))
-      if (sessionText !== null) footer.push(noteRow('session', 'session', `Session · ${sessionText}`, icon))
+      )
     }
+
+    // The open stat's details sit under the row it belongs to.
+    const ledger: JSX.Element[] = []
+    for (const name of ['failed', 'changed', 'work', 'cost'] as const) {
+      if (counts[name].length === 0) continue
+      ledger.push(ledgerRow(name, counts[name]))
+      ledger.push(...detailRowsOf(counts[name], src, maxRows - 4))
+    }
+    if (toolsText !== null) ledger.push(ledgerRow('tools', toolsText))
+    if (etaLine !== null) ledger.push(ledgerRow('time', etaLine))
+    if (sessionText !== null) ledger.push(ledgerRow('session', sessionText))
 
     return (
       <Box flexDirection="column">
@@ -1832,11 +2000,7 @@ export const register: Register = (on, options) => {
         <Box key="bar-row" flexDirection="row" width={marks.rowWidth} flexShrink={0}>
           {marks.bar(BAR_KEY, barWidth, barProgress, t, palette, { shimmer: isEasing || isCounting, label, labelColor: isUp ? WARN.base : palette.base })}
         </Box>
-        {statsRow('work', work)}
-        {workDetail}
-        {statsRow('tokens', usage)}
-        {usageDetail}
-        {footer}
+        {ledger}
       </Box>
     )
   })

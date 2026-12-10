@@ -85,12 +85,12 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await busyTurn($, on)
     const ui = await mount($, surface, true)
     for (const [kind, glyph, text, alt] of [
-      ['tools', '⚒', '6 tool calls', 'Tool calls'],
+      ['tools', '⚒', '6 calls', 'Tool calls'],
       ['subagents', '⑂', '1 subagent (0 calls)', 'Subagents'],
       ['files', '✎', '2 files +5 −1', 'Files changed'],
       ['reads', '⌕', '2 read', 'Files read'],
-      ['steps', '↻', '2 steps', 'Model steps'],
-      ['errors', '⚠', '1 error', 'Errors'],
+      ['steps', '↻', '2 rounds', 'Rounds'],
+      ['errors', '⚠', '1 failed', 'Errors'],
     ] as const) {
       const button = await ui.find({ type: 'Button', key: `stat-${kind}` })
       if (surface === 'terminal') {
@@ -249,7 +249,7 @@ test('a turn whose only change is a shell one it cannot name still shows the fil
 
   await $.turn.complete({ turnId: 't1', durationMs: 30_000, answer: 'ok', isAborted: false, reason: 'answer' })
   const done = await mount($, 'terminal', false)
-  expect((await done.find({ type: 'Button', key: 'stat-files' }))?.text, 'summary').toMatch(/^✎ files changed by shell$/)
+  expect((await done.find({ type: 'Button', key: 'stat-files' }))?.text, 'summary: a ledger row, its label for a glyph').toMatch(/^files changed by shell$/)
   await done.unmount()
 })
 

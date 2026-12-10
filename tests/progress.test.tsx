@@ -94,9 +94,9 @@ test('a long tool-heavy turn without a plan shows an indeterminate band', async 
   await $.turn.start({ text: 'investigate', turnId: 't1' })
   for (const command of ['ls', 'git status', 'npm test']) await $.tool.call({ tool: 'Bash', command })
   await clock.advance(19_000)
-  expect(await shows($, true, /3 tool calls/), 'shows /3 tool calls/ (working=true)').toBe(false)
+  expect(await shows($, true, /3 calls/), 'shows /3 calls/ (working=true)').toBe(false)
   await clock.advance(2_000)
-  expect(await shows($, true, /3 tool calls/), 'shows /3 tool calls/ (working=true)').toBe(true)
+  expect(await shows($, true, /3 calls/), 'shows /3 calls/ (working=true)').toBe(true)
   expect(await shows($, true, /\$ npm test/), 'shows /\$ npm test/ (working=true)').toBe(true)
 })
 
@@ -106,7 +106,7 @@ test('the finished bar settles full in the band tree itself, not only in blits',
   await $.turn.start({ text: 'investigate', turnId: 't1' })
   for (const command of ['ls', 'git status', 'npm test']) await $.tool.call({ tool: 'Bash', command })
   await clock.advance(21_000)
-  expect(await shows($, true, /3 tool calls/), 'shows /3 tool calls/ (working=true)').toBe(true)
+  expect(await shows($, true, /3 calls/), 'shows /3 calls/ (working=true)').toBe(true)
 
   await $.turn.complete(done('t1', 42_000))
   await clock.advance(2_000) // the finish animation plays out and redraws once
@@ -165,7 +165,7 @@ test('the band draws whatever is beneath it above itself, instead of hiding it',
   const texts = (await ui.findAll({})).map(t => t.text)
   await ui.unmount()
   const below = texts.findIndex(t => /engine-band/.test(t))
-  const stats = texts.findIndex(t => /^⚒ 3 tool calls$/.test(t))
+  const stats = texts.findIndex(t => /^⚒ 3 calls$/.test(t))
   expect(below).toBeGreaterThanOrEqual(0)
   expect(below).toBeLessThan(stats)
 })
@@ -196,9 +196,9 @@ test('after several turns the summary carries one session line, with its total t
   }
   const ui = await band($, false)
   const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+  const sessions = (await ui.findAll({ type: 'Box', key: 'ledger-session' })).map(row => row.text)
   await ui.unmount()
-  const sessions = texts.filter(t => /session/.test(t))
-  expect(sessions.length, 'one session line').toBe(1)
-  expect(sessions[0]).toMatch(/2 turns · 2m 05s/)
+  expect(sessions.length, 'one session row').toBe(1)
+  expect(sessions[0]).toMatch(/^session\s+2 turns · 2m 05s/)
   expect(texts.some(t => /\b30s\b/.test(t)), 'the last turn\'s time is not repeated').toBe(false)
 })
