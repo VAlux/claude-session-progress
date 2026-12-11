@@ -8,6 +8,12 @@ export type SampleKind = 's' | 'm' | 'l' | 'task'
 /** A time in milliseconds with its likely range. */
 export type Spread = { ms: number; lowMs: number; highMs: number }
 
+/** A cost in USD at list prices with its likely range. */
+export type Dollars = { usd: number; lowUsd: number; highUsd: number }
+
+/** One model request's tokens: what it wrote, and how much longer its prompt was than the one before's; null for a loop's first, or after a compaction. */
+export type RoundSample = { model: string; isAgent: boolean; out: number; growth: number | null }
+
 /** Samples a loop gathered and has not yet written: round-equivalents by kind, and milliseconds by command key. */
 export type EtaPending = { sizes: Partial<Record<SampleKind, number[]>>; commands: Record<string, number[]> }
 

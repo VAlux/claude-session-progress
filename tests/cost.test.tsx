@@ -1,6 +1,9 @@
 import { expect, test } from 'claude-code/testing'
 
-import { stepCost, usd } from '../hooks/frames'
+import { TOKEN_SEEDS, costLeft, costOfRounds, priorOf, roundsLeft, sumLeft, tokenPace } from '../hooks/cost'
+import { emptyDetail } from '../hooks/details'
+import { stepCost, usd, usdAbout, usdRange } from '../hooks/frames'
+import type { StepRecord } from '../types'
 
 test('a step costs its tokens at the model\'s list prices', () => {
   const usage = { input_tokens: 1_000_000, output_tokens: 1_000_000, cache_read_input_tokens: 1_000_000, cache_creation_input_tokens: 1_000_000 }
@@ -24,4 +27,83 @@ test('dollars read with cents, one decimal from ten up, and a floor under a cent
   expect(usd(0.0004)).toBe('<$0.01')
   expect(usd(0.126)).toBe('$0.13')
   expect(usd(12.34)).toBe('$12.3')
+})
+
+const near = (a: number, b: number) => Math.abs(a - b) < 1e-6
+const opus = { input: 4, output: 20, cacheRead: 0.2 }
+const step = (tokensIn: number, tokensOut: number, startedAt = 0): StepRecord => ({
+  index: 0,
+  startedAt,
+  durationMs: 1_000,
+  tools: [],
+  tokensIn,
+  tokensOut,
+  stopReason: null,
+})
+
+test('rounds left cost the context read again, what each adds, and what each writes', () => {
+  const pace = { context: 10_000, growth: 1_000, out: 500 }
+  expect(near(costOfRounds(2, pace, opus), 0.0342)).toBe(true)
+  // The same two rounds, as a step's own cost bills them.
+  const bill = (read: number) =>
+    stepCost('claude-opus-5-5', { input_tokens: 0, output_tokens: 500, cache_read_input_tokens: read, cache_creation_input_tokens: 1_000 })
+  expect(near(costOfRounds(2, pace, opus), bill(10_000) + bill(11_000))).toBe(true)
+})
+
+test("the token pace blends the turn's means with the prior; a compaction is no growth", () => {
+  const pace = tokenPace([step(10_000, 100), step(12_000, 300), step(9_000, 200), step(10_000, 400)], { out: 1_000, growth: 2_500 })!
+  expect(pace.context).toBe(10_000)
+  expect(near(pace.growth, 28_000 / 12)).toBe(true) // 2000 and 1000, with ten of 2500
+  expect(near(pace.out, 11_000 / 14)).toBe(true)
+  expect(tokenPace([], { out: 1_000, growth: 2_500 })).toBe(null)
+})
+
+test('a request with no usage says nothing of the token pace', () => {
+  const prior = { out: 1_000, growth: 2_500 }
+  expect(tokenPace([step(10_000, 100), step(0, 0)], prior)).toEqual(tokenPace([step(10_000, 100)], prior))
+  expect(tokenPace([step(0, 0)], prior)).toBe(null)
+})
+
+test('the prior is the seeds until 10 rounds of its own kind are stored, its own model first', () => {
+  const rounds = (n: number, model: string, isAgent: boolean, out: number) => Array.from({ length: n }, () => ({ model, isAgent, out, growth: out * 2 }))
+  expect(priorOf(rounds(9, 'a', false, 50), 'a', false)).toEqual(TOKEN_SEEDS)
+  expect(priorOf(rounds(50, 'a', true, 50), 'a', false)).toEqual(TOKEN_SEEDS)
+  expect(priorOf(rounds(10, 'b', false, 50), 'a', false)).toEqual({ out: 50, growth: 100 })
+  expect(priorOf([...rounds(10, 'b', false, 50), ...rounds(10, 'a', false, 70)], 'a', false)).toEqual({ out: 70, growth: 140 })
+})
+
+test('rounds left leave out measured command time but for the round that starts it, and are never under the closing one', () => {
+  expect(roundsLeft(80_000, 0, 0, 10_000)).toBe(8)
+  expect(roundsLeft(80_000, 30_000, 1, 10_000)).toBe(6)
+  expect(roundsLeft(20_000, 30_000, 0, 10_000)).toBe(1)
+})
+
+test('a forecast keeps its ends in order, and an unknown model or no step has none', () => {
+  const detail = { ...emptyDetail(), stepLog: [step(10_000, 100, 0), step(12_000, 300, 10_000)] }
+  const x = {
+    spread: { ms: 80_000, lowMs: 60_000, highMs: 120_000 },
+    measuredMs: 0,
+    measuredRuns: 0,
+    detail,
+    runs: [],
+    model: 'claude-opus-5-5',
+    prior: TOKEN_SEEDS,
+  }
+  const left = costLeft(x)!
+  expect(left.lowUsd < left.usd && left.usd < left.highUsd).toBe(true)
+  expect(costLeft({ ...x, model: 'some-other-model' })).toBe(null)
+  expect(costLeft({ ...x, model: null })).toBe(null)
+  expect(costLeft({ ...x, detail: emptyDetail() })).toBe(null)
+})
+
+test('costs left add up, and one unknown leaves no total', () => {
+  const d = { usd: 1, lowUsd: 0.5, highUsd: 2 }
+  expect(sumLeft([d, d])).toEqual({ usd: 2, lowUsd: 1, highUsd: 4 })
+  expect(sumLeft([d, null])).toBe(null)
+})
+
+test('a forecast reads to two figures', () => {
+  expect([0.6973, 1.13, 9.96, 47.2].map(usdAbout)).toEqual(['$0.70', '$1.10', '$10', '$47'])
+  expect(usdRange({ usd: 0.7, lowUsd: 0.551, highUsd: 0.949 })).toBe(' ($0.55–0.95)')
+  expect(usdRange({ usd: 0.7, lowUsd: 0.699, highUsd: 0.701 })).toBe('')
 })

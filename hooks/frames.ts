@@ -1,6 +1,6 @@
 // Pure drawing helpers: Raster cells (terminal), the desktop bar's runs and spinner SVG, and text formatting.
 
-import type { SummaryEta } from '../types'
+import type { Dollars, SummaryEta } from '../types'
 
 export type Palette = { base: number; glow: number; dim: number }
 
@@ -307,12 +307,22 @@ const PRICES: [prefix: string, input: number, output: number, cacheRead: number]
 
 export type StepUsage = { input_tokens: number; output_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number }
 
+/** A model's list prices, in USD per million tokens. */
+export type Price = { input: number; output: number; cacheRead: number }
+
+/** A model's list prices; null for one the table does not know. */
+export function priceOf(model: string | null | undefined): Price | null {
+  const price = model ? PRICES.find(([prefix]) => model.startsWith(prefix)) : undefined
+  if (price === undefined) return null
+  const [, input, output, cacheRead] = price
+  return { input, output, cacheRead }
+}
+
 /** What one model request costs, from list prices. 0 for a model the table does not know. */
 export function stepCost(model: string | null | undefined, usage: StepUsage | null | undefined): number {
-  if (!model || !usage) return 0
-  const price = PRICES.find(([prefix]) => model.startsWith(prefix))
-  if (!price) return 0
-  const [, input, output, cacheRead] = price
+  const price = priceOf(model)
+  if (price === null || !usage) return 0
+  const { input, output, cacheRead } = price
   return (
     (usage.input_tokens * input +
       usage.cache_creation_input_tokens * input * 1.25 +
@@ -325,6 +335,18 @@ export function stepCost(model: string | null | undefined, usage: StepUsage | nu
 export function usd(n: number): string {
   if (n < 0.005) return '<$0.01'
   return `$${n < 10 ? n.toFixed(2) : n.toFixed(1)}`
+}
+
+/** Dollars as a forecast reads: two figures, with cents under ten dollars, so it does not jitter. */
+export function usdAbout(n: number): string {
+  const about = Number(n.toPrecision(2))
+  return `$${about < 10 ? about.toFixed(2) : about}`
+}
+
+/** The range after a forecast, ` ($0.55–0.95)`; nothing when its ends read the same. */
+export function usdRange(d: Dollars): string {
+  const [low, high] = [usdAbout(d.lowUsd), usdAbout(d.highUsd)]
+  return low === high ? '' : ` (${low}–${high.slice(1)})`
 }
 
 export function plural(n: number, one: string, many = `${one}s`): string {
