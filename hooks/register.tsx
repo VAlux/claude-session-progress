@@ -1034,6 +1034,9 @@ export const register: Register = (on, options) => {
         }
         await countAfterTurn($, spent, run?.startedAt ?? startedAt)
       }
+      // The forecast is worked out now, between two rounds: the next one often starts at once, before the tick's look.
+      underway.delete(loop)
+      await refreshEta($, now).catch(() => {})
       return result
     } finally {
       underway.delete(loop)

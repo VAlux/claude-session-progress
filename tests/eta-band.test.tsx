@@ -881,12 +881,14 @@ async function forecastIn($: Engine) {
 }
 
 test('a round just recorded is not forecast again beside what it spent', async ($, on) => {
-  const { clock } = await pacedTurn($, on, undefined, () => ({ output_tokens: 10_000 }))
+  // Every round the same, past ones too: $0.20 each, two of them spent and eight left.
+  const past = Array.from({ length: 20 }, () => ({ model: 'claude-opus-5-5', isAgent: false, out: 10_000, growth: 0 }))
+  const { clock } = await pacedTurn($, on, stored({ 'eta.version': 1, 'eta.rounds': past }), () => ({ output_tokens: 10_000 }))
   await report($, { left: [MS.m, MS.s] })
   await clock.advance(10_000)
-  const before = await forecastIn($)
-  await round($, 2) // $0.20 more spent; the next look, a second on, takes it off what is left
-  expect(await forecastIn($)).toBe(before)
+  expect(await forecastIn($)).toBe('$2.00')
+  await round($, 2) // on time: one more spent, one fewer left
+  expect(await forecastIn($), 'at once, not only at the next look').toBe('$2.00')
 })
 
 test('a forecast waits for the round under way, which neither what is spent nor what is left counts yet', async ($, on) => {
@@ -944,4 +946,18 @@ test("a turn's rounds are stored with the model each ran on, whatever the last o
   await rounds($, clock, 3, 3)
   await $.turn.complete(aborted('t1', 31_000))
   expect(kept('eta.rounds')!.map(r => r.model)).toEqual(['claude-opus-5-5', 'claude-opus-5-5', 'claude-sonnet-5-5'])
+})
+
+test('rounds that follow at once on each other are forecast as each ends', async ($, on) => {
+  const { clock, release } = await pacedTurn($, on)
+  const first = round($, 2, { model: 'slow' })
+  await clock.advance(1_000)
+  await report($, { left: [MS.m, MS.s] })
+  release()
+  await first
+  const next = round($, 3, { model: 'slow' }) // under way before the band's next look
+  await clock.advance(2_000)
+  expect(await forecastIn($)).not.toBe(null)
+  release()
+  await next
 })
