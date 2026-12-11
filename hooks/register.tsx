@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Color, Elements, EngineInterface, Register, Timer } from 'claude-code'
 
-import type { AgentRun, Detail, EtaPending, EtaTurn, Live, PlanChange, Spread, StatKind, Summary, Task, TaskStatus, Totals } from '../types'
+import type { AgentRun, Detail, Dollars, EtaPending, EtaTurn, Live, PlanChange, Spread, StatKind, Summary, Task, TaskStatus, Totals } from '../types'
 import {
   ICONS,
   changedFiles,
@@ -76,6 +76,7 @@ import {
   type Sampler,
 } from './eta'
 import { calibrated } from './calibrate'
+import { costLeft, forecastKey, priorOf, sumLeft, withForecast } from './cost'
 import { flushHistory, loadHistory, logRowOf, seeded, type History, type LogRow, type Store } from './history'
 import { itemSample, roundSamples } from './samples'
 import { PROGRESS_SPEC, PROGRESS_TOOL, applyReport, etaLine, nudgeLine, parseReport, planChange, staleLine, workTasks } from './report'
@@ -443,20 +444,20 @@ async function flush($: Dollar, pending: EtaPending, isAborted: boolean, row: Lo
   await flushing
 }
 
-/** A subagent's estimate as a main turn waiting on it combines it: as shown, and before calibration. */
-type Waited = { shown: Spread | null; raw: Spread | null }
+/** A subagent's estimate as a main turn waiting on it combines it: as shown, and before calibration; its rounds so far, and what it has left to cost. */
+type Waited = { id: string; steps: number; shown: Spread | null; raw: Spread | null; left: Dollars | null }
 
-/** Which loop it is: the model it runs on, and whether it is a subagent's. */
-type Loop = { model: string | null; isAgent: boolean }
+/** Which loop it is: the model it runs on, whether it is a subagent's, and what it has cost so far. */
+type Loop = { model: string | null; isAgent: boolean; spentUsd: number }
 
-const mainLoop = (l: Live): Loop => ({ model: l.model, isAgent: false })
-const agentLoop = (run: AgentRun): Loop => ({ model: run.model ?? null, isAgent: true })
+const mainLoop = (l: Live): Loop => ({ model: l.model, isAgent: false, spentUsd: l.cost ?? 0 })
+const agentLoop = (run: AgentRun): Loop => ({ model: run.model ?? null, isAgent: true, spentUsd: run.cost ?? 0 })
 
 /** What a loop's finished items spent, for the store. */
 const samplerOf =
   (detail: Detail, runs: readonly string[], loop: Loop): Sampler =>
   (kind, since, until) =>
-    itemSample({ kind, since, until, detail, runs, ...loop })
+    itemSample({ kind, since, until, detail, runs, model: loop.model, isAgent: loop.isAgent })
 
 /** A loop at its end with its rounds sampled too, those not sampled before: when it had a countdown, whose forecasts they are for. */
 function withRounds(eta: EtaTurn, detail: Detail, loop: Loop): EtaTurn {
@@ -489,7 +490,25 @@ function refreshed(eta: EtaTurn, detail: Detail, loop: Loop, tasks: EtaInput['ta
     waitedOn === null
       ? { ...own, estimate: shown, raw }
       : { ...own, estimate: combine(shown, waitedOn.map(w => w.shown)), raw: combine(raw, waitedOn.map(w => w.raw)) }
-  return tickEta(learned, out, now)
+  const ticked = tickEta(learned, out, now)
+  const waited = waitedOn ?? []
+  return withForecast(eta, ticked, {
+    key: forecastKey(ticked, tasks, rounds, waited),
+    spentUsd: loop.spentUsd,
+    left: () => {
+      const ownLeft = costLeft({
+        // With no estimate of its own while it waits on one that has, all it is known to have left is its closing round.
+        spread: shown ?? { ms: 0, lowMs: 0, highMs: 0 },
+        measuredMs: own.measuredMs ?? 0,
+        measuredRuns: own.measuredRuns ?? 0,
+        detail,
+        runs: eta.runs,
+        model: loop.model,
+        prior: priorOf(history.rounds, loop.model, loop.isAgent),
+      })
+      return sumLeft([ownLeft, ...waited.map(w => w.left)])
+    },
+  })
 }
 
 /** Every loop's countdown, again: the subagents' first, since a main turn waiting on them shows the longest of theirs. */
@@ -507,12 +526,23 @@ async function refreshEta($: Dollar, now: number) {
   // While the turn is live, a subagent an earlier turn started is not its to wait on; after it, the ones still running are what the wait is.
   const waitedOn = (await read($, agents))
     .filter(run => run.dispatchedByMain && isRunning(run) && (l === null || turnStart === undefined || run.startedAt >= turnStart))
-    .map((run): Waited => ({ shown: run.eta?.last ?? null, raw: run.eta === undefined ? null : run.eta.lastRaw === undefined ? run.eta.last : run.eta.lastRaw }))
+    .map(
+      (run): Waited => ({
+        id: run.id,
+        steps: run.steps,
+        shown: run.eta?.last ?? null,
+        raw: run.eta === undefined ? null : run.eta.lastRaw === undefined ? run.eta.last : run.eta.lastRaw,
+        left: run.eta?.cost?.left ?? null,
+      }),
+    )
   const taskList = await read($, tasks)
   await update($, etaTurn, eta => {
     if (eta === null) return eta
-    // After the turn's own end, only the subagents it waits on are left to estimate.
-    if (l === null) return tickEta(eta, { estimate: combine(null, waitedOn.map(w => w.shown)), raw: combine(null, waitedOn.map(w => w.raw)), items: [], source: null }, now)
+    // After the turn's own end, only the subagents it waits on are left to estimate, and what they spend is counted, not forecast.
+    if (l === null) {
+      const out = { estimate: combine(null, waitedOn.map(w => w.shown)), raw: combine(null, waitedOn.map(w => w.raw)), items: [], source: null }
+      return { ...tickEta(eta, out, now), cost: null }
+    }
     return refreshed(eta, detailOf(l), mainLoop(l), taskList.length > 0 ? taskList : null, l.steps, now, waitedOn)
   })
 }
@@ -894,10 +924,12 @@ export const register: Register = (on, options) => {
       tokensOut: stepOut,
       stopReason: result.stopReason,
     }
+    const stepUsd = stepCost(usage?.model ?? e.model, usage)
     if (e.agentId !== undefined) {
       await updateAgent($, e.agentId, now, run => ({
         ...run,
         steps: run.steps + 1,
+        cost: (run.cost ?? 0) + stepUsd,
         tokensIn: run.tokensIn + stepIn,
         tokensOut: run.tokensOut + stepOut,
         model: usage?.model ?? e.model,
@@ -913,7 +945,8 @@ export const register: Register = (on, options) => {
         tokensCached: l.tokensCached + (usage?.cache_read_input_tokens ?? 0),
         tokensCacheWrite: (l.tokensCacheWrite ?? 0) + (usage?.cache_creation_input_tokens ?? 0),
         tokensOut: l.tokensOut + stepOut,
-        cost: (l.cost ?? 0) + stepCost(usage?.model ?? e.model, usage),
+        cost: (l.cost ?? 0) + stepUsd,
+        ...(e.agentId === undefined ? {} : { agentCost: (l.agentCost ?? 0) + stepUsd }),
         model: e.agentId === undefined ? (usage?.model ?? e.model) : l.model,
         detail: e.agentId === undefined ? withStep(detailOf(l), step) : l.detail,
       }

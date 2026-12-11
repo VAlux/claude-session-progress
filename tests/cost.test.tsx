@@ -1,9 +1,10 @@
 import { expect, test } from 'claude-code/testing'
 
-import { TOKEN_SEEDS, costLeft, costOfRounds, priorOf, roundsLeft, sumLeft, tokenPace } from '../hooks/cost'
+import { TOKEN_SEEDS, costLeft, costOfRounds, forecastKey, priorOf, roundsLeft, sumLeft, tokenPace, totalCost, withForecast } from '../hooks/cost'
 import { emptyDetail } from '../hooks/details'
+import { freshEta } from '../hooks/eta'
 import { stepCost, usd, usdAbout, usdRange } from '../hooks/frames'
-import type { StepRecord } from '../types'
+import type { Dollars, EtaTurn, Spread, StepRecord } from '../types'
 
 test('a step costs its tokens at the model\'s list prices', () => {
   const usage = { input_tokens: 1_000_000, output_tokens: 1_000_000, cache_read_input_tokens: 1_000_000, cache_creation_input_tokens: 1_000_000 }
@@ -106,4 +107,49 @@ test('a forecast reads to two figures', () => {
   expect([0.6973, 1.13, 9.96, 47.2].map(usdAbout)).toEqual(['$0.70', '$1.10', '$10', '$47'])
   expect(usdRange({ usd: 0.7, lowUsd: 0.551, highUsd: 0.949 })).toBe(' ($0.55–0.95)')
   expect(usdRange({ usd: 0.7, lowUsd: 0.699, highUsd: 0.701 })).toBe('')
+})
+
+const dollars: Dollars = { usd: 1, lowUsd: 0.5, highUsd: 2 }
+const spread: Spread = { ms: 1, lowMs: 1, highMs: 1 }
+const eta = (last: Spread | null, more: Partial<EtaTurn> = {}): EtaTurn => ({ ...freshEta(0), last, ...more })
+
+test('the total is what is spent and what is left', () => {
+  expect(totalCost(0.25, dollars)).toEqual({ usd: 1.25, lowUsd: 0.75, highUsd: 2.25 })
+})
+
+test('a forecast holds while its key does, and its first total is kept', () => {
+  const one = withForecast(eta(spread), eta(spread), { key: 'a', spentUsd: 0.25, left: () => dollars })
+  expect(one.cost).toEqual({ key: 'a', left: dollars })
+  expect(one.firstCost).toEqual({ usd: 1.25, lowUsd: 0.75, highUsd: 2.25 })
+  const again = withForecast(one, one, { key: 'a', spentUsd: 9, left: () => ({ usd: 9, lowUsd: 9, highUsd: 9 }) })
+  expect(again.cost).toEqual(one.cost)
+  const two = withForecast(one, one, { key: 'b', spentUsd: 3, left: () => ({ usd: 2, lowUsd: 1, highUsd: 3 }) })
+  expect(two.cost!.left.usd).toBe(2)
+  expect(two.firstCost).toEqual(one.firstCost)
+})
+
+test('no countdown, or no price, leaves no forecast', () => {
+  const had = eta(spread, { cost: { key: 'a', left: dollars } })
+  expect(withForecast(had, { ...had, last: null }, { key: 'a', spentUsd: 0, left: () => dollars }).cost).toBe(null)
+  expect(withForecast(had, had, { key: 'b', spentUsd: 0, left: () => null }).cost).toBe(null)
+})
+
+test('a re-plan notes the total it led to', () => {
+  const replanned = { ...spread, atMs: 5, count: 1, added: 2, dropped: 0 }
+  const after = withForecast(eta(spread), eta(spread, { replanned }), { key: 'a', spentUsd: 0.5, left: () => dollars })
+  expect(after.replanned!.costUsd).toBe(1.5)
+  // A later look with no new re-plan leaves it be.
+  expect(withForecast(after, after, { key: 'b', spentUsd: 4, left: () => dollars }).replanned!.costUsd).toBe(1.5)
+})
+
+test('the key changes with a round, an item, a task, or a waited-on round, and not with time', () => {
+  const x = eta(spread, { work: { items: [{ do: 'x' }], finished: [], topSince: 0 } })
+  const key = forecastKey(x, null, 3, [])
+  expect(forecastKey({ ...x, lastTickAt: 99, last: { ms: 9, lowMs: 9, highMs: 9 } }, null, 3, [])).toBe(key)
+  expect(forecastKey(x, null, 4, [])).not.toBe(key)
+  expect(forecastKey({ ...x, work: { ...x.work!, items: [{ do: 'y' }] } }, null, 3, [])).not.toBe(key)
+  expect(forecastKey(x, null, 3, [{ id: 'a1', steps: 1 }])).not.toBe(key)
+  expect(forecastKey(x, null, 3, [{ id: 'a1', steps: 2 }])).not.toBe(forecastKey(x, null, 3, [{ id: 'a1', steps: 1 }]))
+  const task = { id: '1', subject: 'a', status: 'pending' as const }
+  expect(forecastKey(x, [{ ...task, status: 'completed' }], 3, [])).not.toBe(forecastKey(x, [task], 3, []))
 })

@@ -63,7 +63,14 @@ export type SummaryEta = {
 }
 
 /** The plan changes taken after the first estimate: how many, the items they added and dropped in all, and the estimate the last one led to, `atMs` into the loop. */
-export type Replanned = Spread & { atMs: number; count: number; added: number; dropped: number }
+export type Replanned = Spread & {
+  atMs: number
+  count: number
+  added: number
+  dropped: number
+  /** What the turn was then forecast to cost in all, in USD. Absent with no forecast, and on a turn kept from before it existed. */
+  costUsd?: number
+}
 
 /** The bar put back on the share done, were the estimate right: from where to where, when, and the plan change that caused it, if one did. */
 export type Rebase = { at: number; from: number; to: number; change: PlanChange | null }
@@ -112,6 +119,13 @@ export type EtaTurn = {
   replanned?: Replanned
   /** When the last request whose round was sampled started, so a subagent resumed after it answered samples only its later ones. Absent before any was. */
   sampledUntil?: number
+  /**
+   * What the work left will cost, worked out when `key` (the loop's rounds and what it listed) last changed, not each second as `last` is.
+   * Null with no countdown or no price; absent before the first look, and on a turn kept from before it existed.
+   */
+  cost?: { key: string; left: Dollars } | null
+  /** The first forecast of what the turn costs in all, for the summary and the log. Absent before it, and on a turn kept from before it existed. */
+  firstCost?: Dollars
 }
 
 /** One tool call as a band's details list it; `agentId` marks a subagent's. */
@@ -169,6 +183,8 @@ export type Live = {
   tokensOut: number
   /** Estimated USD at list prices. Absent on a turn kept from before it existed. */
   cost?: number
+  /** The part of `cost` its subagents spent. Absent before they spent any, and on a turn kept from before it existed. */
+  agentCost?: number
   model: string | null
   /** Absent on a turn kept from before it existed. */
   detail?: Detail
@@ -230,6 +246,8 @@ export type AgentRun = {
   lastActivity: string | null
   tokensIn: number
   tokensOut: number
+  /** Estimated USD at list prices. Absent on a run kept from before it existed. */
+  cost?: number
   /** The model its last request ran on. Absent before its first, and on a run kept from before it existed. */
   model?: string | null
   /** Absent on a run kept from before it existed. */

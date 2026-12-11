@@ -201,9 +201,16 @@ export type EtaInput = {
 
 /**
  * A loop's estimate, each item's own (the time left on the one in progress, the others' medians), what it rests on, the estimate before
- * calibration, and how much of it is measured command time (`run` items whose command was timed here).
+ * calibration, and how much of it is measured command time (`run` items whose command was timed here), and for how many of them.
  */
-export type EtaOutput = { estimate: Spread | null; items: { key: string; ms: number }[]; source: EtaSource | null; raw?: Spread | null; measuredMs?: number }
+export type EtaOutput = {
+  estimate: Spread | null
+  items: { key: string; ms: number }[]
+  source: EtaSource | null
+  raw?: Spread | null
+  measuredMs?: number
+  measuredRuns?: number
+}
 
 const NONE: EtaOutput = { estimate: null, items: [], source: null }
 
@@ -250,7 +257,8 @@ export function estimate(x: EtaInput): EtaOutput {
     if (part.isMeasured) measuredMs += spread.ms
   }
   const total = totalOf(spreads, pace)
-  return isUsable(total) ? { estimate: total, items, source, measuredMs } : NONE
+  const measuredRuns = parts.filter(part => part.isMeasured).length
+  return isUsable(total) ? { estimate: total, items, source, measuredMs, measuredRuns } : NONE
 }
 
 /** A loop's samples before any are gathered. */

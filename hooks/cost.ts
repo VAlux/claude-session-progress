@@ -1,6 +1,6 @@
 // What the work left will cost: the countdown's time as rounds (model requests), and what each round reads, adds and writes, at list prices.
 
-import type { Detail, Dollars, RoundSample, Spread, StepRecord } from '../types'
+import type { Detail, Dollars, EtaTurn, RoundSample, Spread, StepRecord, Task } from '../types'
 import { PRIOR_WEIGHT, paceOf, roundTimes } from './eta'
 import { priceOf, type Price } from './frames'
 
@@ -89,4 +89,36 @@ export function sumLeft(parts: readonly (Dollars | null)[]): Dollars | null {
     total = { usd: total.usd + part.usd, lowUsd: total.lowUsd + part.lowUsd, highUsd: total.highUsd + part.highUsd }
   }
   return total
+}
+
+/** What a loop costs in all: what it has spent, and what is left. */
+export const totalCost = (spentUsd: number, left: Dollars): Dollars => ({
+  usd: spentUsd + left.usd,
+  lowUsd: spentUsd + left.lowUsd,
+  highUsd: spentUsd + left.highUsd,
+})
+
+/**
+ * What a forecast rests on besides the time: a loop's finished rounds and those of the subagents it waits on, and the items or tasks listed.
+ * The forecast is worked out again only when this changes. The countdown moves each second, and an item that overruns stretches it: read
+ * as rounds each time, that would show dollars nobody is spending.
+ */
+export function forecastKey(eta: EtaTurn, tasks: readonly Task[] | null, rounds: number, waited: readonly { id: string; steps: number }[]): string {
+  const items = eta.work?.items.map(item => item.do) ?? null
+  return JSON.stringify([rounds, items, tasks?.map(task => [task.id, task.subject, task.status]) ?? null, waited.map(run => [run.id, run.steps])])
+}
+
+/** A loop's countdown after one more look (`after`, from `before`) with its forecast: kept while its key holds, worked out again when not, gone with the countdown. */
+export function withForecast(before: EtaTurn, after: EtaTurn, x: { key: string; spentUsd: number; left: () => Dollars | null }): EtaTurn {
+  if (after.last === null) return { ...after, cost: null }
+  const left = after.cost?.key === x.key ? after.cost.left : x.left()
+  if (left === null) return { ...after, cost: null }
+  const total = totalCost(x.spentUsd, left)
+  const isReplanned = after.replanned !== undefined && after.replanned !== before.replanned
+  return {
+    ...after,
+    cost: { key: x.key, left },
+    firstCost: after.firstCost ?? total,
+    ...(isReplanned ? { replanned: { ...after.replanned!, costUsd: total.usd } } : {}),
+  }
 }

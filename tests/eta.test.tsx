@@ -481,6 +481,7 @@ test("a Progress list's estimate says how much of it measured commands make up",
   const out = estimate(input({ work: { items: [{ do: 'test', run: 'npm test' }, { do: 'b', size: 's' }, { do: 'c', run: 'make' }], finished: [], topSince: NOW }, commands: { [key]: [600_000, 600_000, 600_000, 600_000, 600_000] } }))
   // npm test as measured; `make` was never timed, so it is a guess, and the correction may scale it.
   expect(out.measuredMs).toBe(600_000)
+  expect(out.measuredRuns).toBe(1)
 })
 
 test('each look keeps its estimate before calibration too, for a main turn that waits on this loop', () => {
