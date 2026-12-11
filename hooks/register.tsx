@@ -400,6 +400,51 @@ async function updateAgent($: Dollar, id: string, now: number, change: (run: Age
   })
 }
 
+/** What model requests used and cost. */
+type Spent = { tokensIn: number; tokensCached: number; tokensCacheWrite: number; tokensOut: number; cost: number }
+
+const spentOf = (l: Live): Spent => ({
+  tokensIn: l.tokensIn,
+  tokensCached: l.tokensCached,
+  tokensCacheWrite: l.tokensCacheWrite ?? 0,
+  tokensOut: l.tokensOut,
+  cost: l.cost ?? 0,
+})
+
+/**
+ * Counts what a subagent spent with no turn live to count it: in the session's totals, and in the summary on screen when the subagent
+ * started (`startedAt`) no earlier than that summary's turn.
+ */
+async function countAfterTurn($: Dollar, spent: Spent, startedAt: number) {
+  await update($, totals, (t): Totals => ({ ...t, tokensIn: t.tokensIn + spent.tokensIn, tokensOut: t.tokensOut + spent.tokensOut, cost: (t.cost ?? 0) + spent.cost }))
+  await update($, summary, sum =>
+    sum === null || sum.startedAt === undefined || startedAt < sum.startedAt
+      ? sum
+      : {
+          ...sum,
+          tokensIn: sum.tokensIn + spent.tokensIn,
+          tokensCached: sum.tokensCached + spent.tokensCached,
+          tokensCacheWrite: (sum.tokensCacheWrite ?? 0) + spent.tokensCacheWrite,
+          tokensOut: sum.tokensOut + spent.tokensOut,
+          cost: (sum.cost ?? 0) + spent.cost,
+        },
+  )
+}
+
+/** Counts what a turn's record gained (`last`) since its end was worked out from it (`counted`). */
+async function countLate($: Dollar, counted: Live, last: Live) {
+  const was = spentOf(counted)
+  const is = spentOf(last)
+  const spent = {
+    tokensIn: is.tokensIn - was.tokensIn,
+    tokensCached: is.tokensCached - was.tokensCached,
+    tokensCacheWrite: is.tokensCacheWrite - was.tokensCacheWrite,
+    tokensOut: is.tokensOut - was.tokensOut,
+    cost: is.cost - was.cost,
+  }
+  if (spent.tokensIn + spent.tokensOut > 0) await countAfterTurn($, spent, counted.startedAt)
+}
+
 const ENDED: Record<string, Summary['reason']> = { completed: 'answer', failed: 'error', killed: 'aborted' }
 
 /** Marks the runs the engine says have ended, for an agent whose own end the band missed. */
@@ -953,7 +998,9 @@ export const register: Register = (on, options) => {
         detail: withStep(detailOf(run), step),
       }))
     }
+    let isCounted = true
     await update($, live, l => {
+      isCounted = l !== null
       if (l === null) return l
       return {
         ...l,
@@ -968,6 +1015,18 @@ export const register: Register = (on, options) => {
         detail: e.agentId === undefined ? withStep(detailOf(l), step) : l.detail,
       }
     })
+    // A background subagent's request after the turn's end: no turn counts it.
+    if (!isCounted && e.agentId !== undefined) {
+      const run = (await read($, agents)).find(r => r.id === e.agentId)
+      const spent = {
+        tokensIn: stepIn,
+        tokensCached: usage?.cache_read_input_tokens ?? 0,
+        tokensCacheWrite: usage?.cache_creation_input_tokens ?? 0,
+        tokensOut: stepOut,
+        cost: stepUsd,
+      }
+      await countAfterTurn($, spent, run?.startedAt ?? startedAt)
+    }
     return result
   })
 
@@ -1275,7 +1334,13 @@ export const register: Register = (on, options) => {
       // Waiting on subagents, the countdown goes on with theirs; otherwise it is done with.
       await update($, etaTurn, x => (x === null || waiting === 0 ? null : { ...x, pending: emptyPending() }))
     }
-    await update($, live, () => null)
+    let last: Live | null = null
+    await update($, live, now => {
+      last = now
+      return null
+    })
+    // What a background subagent spent while this hook was at work, past what it counted for the turn.
+    if (l !== null && last !== null) await countLate($, l, last)
     return next(e)
   })
 

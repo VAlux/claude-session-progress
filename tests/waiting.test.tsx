@@ -15,7 +15,7 @@ type Clock = { advance: (ms: number) => Promise<void> }
 /** Frames the band took since the last `framesOf`, by Raster key. */
 const blits: Record<string, number> = {}
 
-function engineBottom(on: On) {
+function engineBottom(on: On, outTokens = 10) {
   const held: (() => void)[] = []
   const spawned: string[] = []
   on('session.start', ($, e) => ({ cwd: e.cwd }))
@@ -39,7 +39,7 @@ function engineBottom(on: On) {
       answer: '',
       toolUses: [],
       stopReason: 'tool_use' as const,
-      usage: { input_tokens: 10, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, model: 'claude-opus-5-5' },
+      usage: { input_tokens: 10, output_tokens: outTokens, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, model: 'claude-opus-5-5' },
     } as never
   })
   on('agent.spawn', () => {
@@ -110,10 +110,10 @@ const report = ($: Engine, input: Record<string, unknown>, agentId?: string) =>
   $.tool.call({ tool: PROGRESS_TOOL, ...input, ...(agentId === undefined ? {} : { agentId }) } as never)
 
 /** A main turn 10 s in, at a 10 s pace, that has dispatched `n` subagents; then 50 s go by, so its band shows. */
-async function waitingTurn($: Engine, on: On, n: number, isBackground = false) {
+async function waitingTurn($: Engine, on: On, n: number, isBackground = false, outTokens?: number, store: (on: On) => void = on => void mock.store(on)) {
   const ids = Array.from({ length: n }, (_, i) => `a${i + 1}`)
-  const { release } = engineBottom(on)
-  mock.store(on)
+  const { release } = engineBottom(on, outTokens)
+  store(on)
   const clock = mock.clock(on, { now: 1_000_000 })
   await $.turn.start({ text: 'fan out', turnId: 't1' })
   await round($, 0)
@@ -351,4 +351,79 @@ test('once the last subagent has answered and the bar settled, the frame loop st
   await $.turn.complete(done('a2', 62_000, 'a2'))
   await clock.advance(3_000)
   expect(await framesOf($, clock)).toEqual({})
+})
+
+// What background subagents spend after the turn ends. At 10k tokens out, each round costs $0.20.
+const DEAR = 10_000
+
+for (const [name, options] of [['', {}], [', with the countdown off too', { options: { eta: 'off' } }]] as const) {
+  test(`a background subagent's spending after the turn ends joins the summary's cost${name}`, options, async ($, on) => {
+    const { clock } = await waitingTurn($, on, 2, true, DEAR)
+    await $.turn.complete(done('t1', 60_000))
+    await clock.advance(2_000)
+    expect(has(await seen($, 'terminal', false), /\$0\.80 .*40k out/), "the turn's own two rounds and one of each subagent's").toBe(true)
+    await round($, 1, 'a1')
+    await clock.advance(1_000)
+    const shown = await seen($, 'terminal', false)
+    expect(has(shown, /\$1\.00 .*50k out/)).toBe(true)
+    expect(has(shown, /estimated/)).toBe(false)
+  })
+}
+
+test('it reaches the session total once, and not again in a later turn', async ($, on) => {
+  const { clock } = await waitingTurn($, on, 2, true, DEAR)
+  await $.turn.complete(done('t1', 60_000))
+  await round($, 1, 'a1') // after the turn
+  await $.turn.start({ text: 'go on', turnId: 't2' })
+  await round($, 0)
+  await round($, 2, 'a1') // during the next one
+  await clock.advance(50_000)
+  await $.turn.complete(done('t2', 50_000))
+  await clock.advance(2_000)
+  // Four rounds in the first turn, one after it, two in the second.
+  expect(has(await seen($, 'terminal', false), /2 turns · .* · \$1\.40 · /)).toBe(true)
+})
+
+test("an earlier turn's subagent adds to the session total, not to this turn's cost", async ($, on) => {
+  const { clock } = await waitingTurn($, on, 1, true, DEAR) // three rounds
+  await $.turn.complete(done('t1', 60_000))
+  await $.turn.start({ text: 'go on', turnId: 't2' })
+  await round($, 0)
+  await round($, 1)
+  await clock.advance(50_000)
+  await $.turn.complete(done('t2', 50_000))
+  await round($, 1, 'a1')
+  await clock.advance(2_000)
+  const shown = await seen($, 'terminal', false)
+  expect(has(shown, /^\$0\.40 /)).toBe(true)
+  expect(has(shown, /2 turns · .* · \$1\.20 · /)).toBe(true)
+})
+
+test('a round that lands while the turn is still ending is counted too', async ($, on) => {
+  const writes: (() => void)[] = []
+  let isHolding = false
+  const store = (bottom: On) => {
+    const data = new Map<string, unknown>()
+    bottom('store.get', ($, e) => ({ value: data.get(e.key) }))
+    bottom('store.set', async ($, e) => {
+      if (isHolding) await new Promise<void>(resolve => writes.push(resolve))
+      data.set(e.key, e.value)
+      return { value: undefined }
+    })
+  }
+  const { clock } = await waitingTurn($, on, 1, true, DEAR, store) // three rounds
+  // Reports, so the turn has a countdown and with it samples to write as it ends; the subagent's second round gives it a pace.
+  await round($, 1, 'a1')
+  await report($, { left: [{ do: 'a', size: 's' }] }, 'a1')
+  await report($, { left: [{ do: 'b', size: 's' }] })
+  isHolding = true
+  const ending = $.turn.complete(done('t1', 60_000))
+  for (let i = 0; i < 50 && writes.length === 0; i++) await clock.advance(0)
+  expect(writes.length, 'the turn is waiting on its write').toBe(1)
+  await round($, 2, 'a1')
+  isHolding = false
+  writes.forEach(write => write())
+  await ending
+  await clock.advance(2_000)
+  expect(has(await seen($, 'terminal', false), /\$1\.00 /)).toBe(true)
 })
