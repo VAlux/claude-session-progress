@@ -10,7 +10,7 @@ const PLUGIN = 'session-progress'
 
 type Clock = { advance: (ms: number) => Promise<void> }
 
-/** The engine beneath the mod. A `slow …` Bash call answers only when the test releases it, so it takes the clock time the test gives it. */
+/** The engine beneath the mod. A `slow …` Bash call, or a round of the `slow` model, answers only when the test releases it, so it takes the clock time the test gives it. */
 function engineBottom(on: On, model = 'claude-opus-5-5') {
   const held: (() => void)[] = []
   on('session.start', ($, e) => ({ cwd: e.cwd }))
@@ -24,6 +24,7 @@ function engineBottom(on: On, model = 'claude-opus-5-5') {
     return <Text>engine-band</Text>
   })
   on('turn.step', async function* ($, e) {
+    if (e.model === 'slow') await new Promise<void>(resolve => held.push(resolve))
     return {
       turnId: e.turnId,
       index: e.index,
@@ -43,9 +44,9 @@ function engineBottom(on: On, model = 'claude-opus-5-5') {
 }
 
 /** One model round: of the main loop's turn, or of a subagent's loop. */
-async function round($: Engine, index: number, loop: { turnId?: string; agentId?: string } = {}) {
+async function round($: Engine, index: number, loop: { turnId?: string; agentId?: string; model?: string } = {}) {
   const turnId = loop.turnId ?? loop.agentId ?? 't1'
-  const args = { turnId, index, model: 'claude-opus-5-5', messageCount: 1, ...(loop.agentId === undefined ? {} : { agentId: loop.agentId }) }
+  const args = { turnId, index, model: loop.model ?? 'claude-opus-5-5', messageCount: 1, ...(loop.agentId === undefined ? {} : { agentId: loop.agentId }) }
   const s = $.turn.step(args as Parameters<Engine['turn']['step']>[0])
   for await (const _ of s) {
     // drain
@@ -844,4 +845,30 @@ test('an interrupted turn compares no cost', async ($, on) => {
   await clock.advance(2_000)
   expect(has(await seen($, 'terminal', false, 120), /estimated/)).toBe(false)
   expect(lastRow()).toBe(undefined)
+})
+
+test("an item reported done by a round still under way counts that round", async ($, on) => {
+  const { store, kept } = loggingStore({})
+  const { clock, release } = await pacedTurn($, on, store)
+  await report($, { left: [MS.m, MS.s] })
+  await clock.advance(10_000)
+  // Claude Code runs a round's tool calls as it streams, before the round is over.
+  const under = round($, 2, { model: 'slow' })
+  await clock.advance(1_000)
+  await report($, { done: 1 })
+  release()
+  await under
+  await rounds($, clock, 3, 3)
+  await $.turn.complete(done('t1', 31_000))
+  expect(kept('eta.items')![0]).toEqual({
+    kind: 'm',
+    model: 'claude-opus-5-5',
+    isAgent: false,
+    ms: 11_000,
+    steps: 1,
+    tokensOut: 10,
+    ctxGrowth: 0,
+    toolMs: 0,
+    paceAtStart: 10_000,
+  })
 })

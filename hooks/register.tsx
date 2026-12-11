@@ -77,7 +77,6 @@ import {
   UP_MS,
   withReplan,
   type EtaInput,
-  type Sampler,
 } from './eta'
 import { calibrated } from './calibrate'
 import { costLeft, forecastKey, priorOf, sumLeft, totalCost, withForecast } from './cost'
@@ -502,24 +501,20 @@ type Loop = { model: string | null; isAgent: boolean; spentUsd: number }
 const mainLoop = (l: Live): Loop => ({ model: l.model, isAgent: false, spentUsd: l.cost ?? 0 })
 const agentLoop = (run: AgentRun): Loop => ({ model: run.model ?? null, isAgent: true, spentUsd: run.cost ?? 0 })
 
-/** What a loop's finished items spent, for the store. */
-const samplerOf =
-  (detail: Detail, runs: readonly string[], loop: Loop): Sampler =>
-  (kind, since, until) =>
-    itemSample({ kind, since, until, detail, runs, model: loop.model, isAgent: loop.isAgent })
-
-/** A loop at its end with its rounds sampled too, those not sampled before: when it had a countdown, whose forecasts they are for. */
-function withRounds(eta: EtaTurn, detail: Detail, loop: Loop): EtaTurn {
-  if (eta.first === null) return eta
-  const rounds = roundSamples(detail, loop.model, loop.isAgent, eta.sampledUntil)
+/** A loop at its end, with what its finished items spent, and its rounds not sampled before: when it had a countdown, whose forecasts they are for. */
+function withSamples(eta: EtaTurn, detail: Detail, loop: Loop): EtaTurn {
+  const { spans = [], ...pending } = eta.pending
+  const of = { detail, runs: eta.runs, model: loop.model, isAgent: loop.isAgent }
+  const items = spans.flatMap(span => itemSample({ ...span, ...of }) ?? [])
+  const rounds = eta.first === null ? [] : roundSamples(detail, loop.model, loop.isAgent, eta.sampledUntil)
   const last = closingAt(detail)
-  return { ...eta, pending: { ...eta.pending, rounds }, ...(last === null ? {} : { sampledUntil: last }) }
+  return { ...eta, pending: { ...pending, items, rounds }, ...(last === null ? {} : { sampledUntil: last }) }
 }
 
 /** One loop's countdown worked out again: its finished tasks learned, its estimate made and calibrated, its bar moved on. */
 function refreshed(eta: EtaTurn, detail: Detail, loop: Loop, tasks: EtaInput['tasks'], rounds: number, now: number, waitedOn: readonly Waited[] | null): EtaTurn {
   const pace = paceOf(detail, eta.runs)
-  const learned = tasks === null ? eta : learnTasks(eta, tasks, now, pace, history.sizes, samplerOf(detail, eta.runs, loop))
+  const learned = tasks === null ? eta : learnTasks(eta, tasks, now, pace, history.sizes)
   const own = estimate({
     now,
     pace,
@@ -601,18 +596,18 @@ async function takeReport($: Dollar, agentId: string | undefined, input: Record<
   const report = parseReport(input)
   if (report === null) return
   const now = await $.clock.now()
-  const take = (eta: EtaTurn, detail: Detail, rounds: number, loop: Loop): EtaTurn => {
+  const take = (eta: EtaTurn, detail: Detail, rounds: number): EtaTurn => {
     const { work, finished } = applyReport(eta.work, report, now)
     const added = 'left' in report ? report.left.flatMap(item => (item.run === undefined ? [] : [commandKey(item.run)])) : []
     const runs = [...new Set([...eta.runs, ...added])]
     const next = withReplan({ ...eta, work, runs, lastReportRound: rounds }, planChange(eta.work, report))
-    return finished === null ? next : learnItem(next, finished, now, paceOf(detail, runs), history.sizes, samplerOf(detail, runs, loop))
+    return finished === null ? next : learnItem(next, finished, now, paceOf(detail, runs), history.sizes)
   }
   if (agentId !== undefined) {
-    await updateAgent($, agentId, now, run => ({ ...run, eta: take(run.eta ?? freshEta(run.startedAt), detailOf(run), run.steps, agentLoop(run)) }))
+    await updateAgent($, agentId, now, run => ({ ...run, eta: take(run.eta ?? freshEta(run.startedAt), detailOf(run), run.steps) }))
   } else {
     const l = await read($, live)
-    await update($, etaTurn, eta => (eta === null || l === null ? eta : take(eta, detailOf(l), l.steps, mainLoop(l))))
+    await update($, etaTurn, eta => (eta === null || l === null ? eta : take(eta, detailOf(l), l.steps)))
   }
   await refreshEta($, now)
 }
@@ -1204,14 +1199,8 @@ export const register: Register = (on, options) => {
       const learned =
         endedRun?.eta === undefined || e.reason !== 'answer'
           ? endedRun?.eta
-          : learnOpenTop(
-              endedRun.eta,
-              closingAt(endedDetail),
-              paceOf(endedDetail, endedRun.eta.runs),
-              history.sizes,
-              samplerOf(endedDetail, endedRun.eta.runs, agentLoop(endedRun)),
-            )
-      const ended = endedRun === undefined || learned === undefined ? undefined : withRounds(learned, endedDetail, agentLoop(endedRun))
+          : learnOpenTop(endedRun.eta, closingAt(endedDetail), paceOf(endedDetail, endedRun.eta.runs), history.sizes)
+      const ended = endedRun === undefined || learned === undefined ? undefined : withSamples(learned, endedDetail, agentLoop(endedRun))
       await updateAgent($, e.agentId, now, run => ({
         ...run,
         finishedAt: now,
@@ -1327,9 +1316,9 @@ export const register: Register = (on, options) => {
       const detail = detailOf(l)
       const learned =
         l !== null && e.reason === 'answer' && waiting === 0
-          ? learnOpenTop(eta, closingAt(detail), paceOf(detail, eta.runs), history.sizes, samplerOf(detail, eta.runs, mainLoop(l)))
+          ? learnOpenTop(eta, closingAt(detail), paceOf(detail, eta.runs), history.sizes)
           : eta
-      const ended = l === null ? learned : withRounds(learned, detail, mainLoop(l))
+      const ended = l === null ? learned : withSamples(learned, detail, mainLoop(l))
       await flush($, ended.pending, e.reason === 'aborted', row)
       // Waiting on subagents, the countdown goes on with theirs; otherwise it is done with.
       await update($, etaTurn, x => (x === null || waiting === 0 ? null : { ...x, pending: emptyPending() }))
@@ -2110,7 +2099,7 @@ export const register: Register = (on, options) => {
         })
       }
       return (
-        <Box key={`ledger-${name}`} flexDirection="row" alignItems="center" width={marks.rowWidth}>
+        <Box key={`ledger-${name}`} flexDirection="row" alignItems="flex-start" width={marks.rowWidth}>
           <Box flexShrink={0} minWidth={LEDGER_LABEL}>
             {icon === null ? (
               <Text key={`ledger-${name}-label`} color={name === 'failed' ? 'error' : undefined} dimColor={name !== 'failed'}>

@@ -30,13 +30,18 @@ export type ItemSample = {
   paceAtStart: number
 }
 
+/** When a finished item was in progress. */
+export type ItemSpan = { kind: SampleKind; since: number; until: number }
+
 /**
- * Samples a loop gathered and has not yet written: round-equivalents by kind, milliseconds by command key, and what its finished items and
- * its rounds spent (both absent when there are none, and on a turn kept from before they existed).
+ * Samples a loop gathered and has not yet written: round-equivalents by kind, milliseconds by command key, when its finished items were in
+ * progress, and, worked out from those as the loop ends, what its items and rounds spent (all three absent when there are none, and on a
+ * turn kept from before they existed).
  */
 export type EtaPending = {
   sizes: Partial<Record<SampleKind, number[]>>
   commands: Record<string, number[]>
+  spans?: ItemSpan[]
   items?: ItemSample[]
   rounds?: RoundSample[]
 }

@@ -1,6 +1,6 @@
 // What a loop's rounds and finished items spent, as the store keeps it: the forecast's token pace, and the data a token-based time model is judged on.
 
-import type { CallRecord, Detail, ItemSample, RoundSample, SampleKind, StepRecord } from '../types'
+import type { CallRecord, Detail, ItemSample, ItemSpan, RoundSample, StepRecord } from '../types'
 import { paceOf } from './eta'
 
 /** The requests that say what they used, which one with no usage does not. */
@@ -23,17 +23,10 @@ function toolTime(calls: readonly CallRecord[], isIn: (at: number) => boolean): 
 
 /**
  * What an item in progress from `since` until `until` took: its requests and their tokens, its tools' time, and the pace before it, which
- * holds nothing of the item itself. Null with no request of its own, no pace before it, or no known model.
+ * holds nothing of the item itself. Null with no request of its own, no pace before it, or no known model. For a loop that has ended: a
+ * request's calls run as it streams, so one that reports an item done is on record only once it is over.
  */
-export function itemSample(x: {
-  kind: SampleKind
-  since: number
-  until: number
-  detail: Detail
-  runs: readonly string[]
-  model: string | null
-  isAgent: boolean
-}): ItemSample | null {
+export function itemSample(x: ItemSpan & { detail: Detail; runs: readonly string[]; model: string | null; isAgent: boolean }): ItemSample | null {
   const isIn = (at: number) => at > x.since && at < x.until
   const steps = x.detail.stepLog.filter(s => s.startedAt !== undefined && isIn(s.startedAt))
   const before = x.detail.stepLog.filter(s => s.startedAt !== undefined && s.startedAt <= x.since)

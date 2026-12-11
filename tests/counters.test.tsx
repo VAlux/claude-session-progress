@@ -221,3 +221,13 @@ test('desktop: the summary is the same ledger, labels and all', async ($, on) =>
   expect(await buttonText(ui, 'tools')).toBe('6 calls')
   await ui.unmount()
 })
+
+test('a ledger row that wraps keeps its label on its first line', async ($, on) => {
+  const clock = await busyTurn($, on)
+  await $.turn.complete({ turnId: 't1', durationMs: 60_000, answer: 'ok', isAborted: false, reason: 'answer' })
+  await clock.advance(2_000)
+  const ui = await mount($, 'terminal', false, 60)
+  const row = (await ui.findAll({ type: 'Box' })).find(box => box.key === 'ledger-cost')
+  expect(row?.props.alignItems).toBe('flex-start')
+  await ui.unmount()
+})
