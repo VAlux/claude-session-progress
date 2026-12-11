@@ -11,7 +11,7 @@ const PLUGIN = 'session-progress'
 type Clock = { advance: (ms: number) => Promise<void> }
 
 /** The engine beneath the mod. A `slow …` Bash call, or a round of the `slow` model, answers only when the test releases it, so it takes the clock time the test gives it. */
-function engineBottom(on: On, model = 'claude-opus-5-5') {
+function engineBottom(on: On, usage: () => Record<string, unknown> | null = () => ({})) {
   const held: (() => void)[] = []
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   on('session.root', () => ({ value: '/repo' }))
@@ -25,13 +25,14 @@ function engineBottom(on: On, model = 'claude-opus-5-5') {
   })
   on('turn.step', async function* ($, e) {
     if (e.model === 'slow') await new Promise<void>(resolve => held.push(resolve))
+    const used = usage()
     return {
       turnId: e.turnId,
       index: e.index,
       answer: '',
       toolUses: [],
       stopReason: 'tool_use' as const,
-      usage: { input_tokens: 10, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, model },
+      usage: used === null ? null : { input_tokens: 10, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, model: 'claude-opus-5-5', ...used },
     } as never
   })
   on('tool.call', async ($, e) => {
@@ -57,8 +58,8 @@ async function round($: Engine, index: number, loop: { turnId?: string; agentId?
 const stored = (entries: Record<string, unknown>) => (on: On) => mock.store(on, entries)
 
 /** A turn with two rounds 10 s apart, so its pace is 10 s; the clock stands 10 s into the turn. `store` answers the mod's store. */
-async function pacedTurn($: Engine, on: On, store: (on: On) => void = stored({}), model?: string) {
-  const { release } = engineBottom(on, model)
+async function pacedTurn($: Engine, on: On, store: (on: On) => void = stored({}), usage?: () => Record<string, unknown> | null) {
+  const { release } = engineBottom(on, usage)
   store(on)
   const clock = mock.clock(on, { now: 1_000_000 })
   await $.turn.start({ text: 'build it', turnId: 't1' })
@@ -764,7 +765,7 @@ test('a turn with no countdown shows the cost alone', async ($, on) => {
 })
 
 test('a model with no price shows no forecast', async ($, on) => {
-  const { clock } = await pacedTurn($, on, undefined, 'some-other-model')
+  const { clock } = await pacedTurn($, on, undefined, () => ({ model: 'some-other-model' }))
   await report($, { left: [MS.m, MS.s] })
   await clock.advance(1_000)
   const shown = await seen($, 'terminal', true, 120)
@@ -871,4 +872,76 @@ test("an item reported done by a round still under way counts that round", async
     toolMs: 0,
     paceAtStart: 10_000,
   })
+})
+
+/** The total the band's cost counts toward, as it reads; null with none. */
+async function forecastIn($: Engine) {
+  const texts = (await seen($, 'terminal', true, 80)).all
+  return texts.map(t => / of ~(\$[\d.]+) /.exec(t)?.[1]).find(t => t !== undefined) ?? null
+}
+
+test('a round just recorded is not forecast again beside what it spent', async ($, on) => {
+  const { clock } = await pacedTurn($, on, undefined, () => ({ output_tokens: 10_000 }))
+  await report($, { left: [MS.m, MS.s] })
+  await clock.advance(10_000)
+  const before = await forecastIn($)
+  await round($, 2) // $0.20 more spent; the next look, a second on, takes it off what is left
+  expect(await forecastIn($)).toBe(before)
+})
+
+test('a forecast waits for the round under way, which neither what is spent nor what is left counts yet', async ($, on) => {
+  const { clock, release } = await pacedTurn($, on, undefined, () => ({ output_tokens: 10_000 }))
+  await report($, { left: [MS.m, MS.s, MS.l] })
+  await clock.advance(10_000)
+  const before = await forecastIn($)
+  const under = round($, 2, { model: 'slow' })
+  await clock.advance(1_000)
+  await report($, { done: 1 })
+  await clock.advance(1_000)
+  expect(await forecastIn($), 'held while the round runs').toBe(before)
+  release()
+  await under
+  await clock.advance(1_000)
+  expect(await forecastIn($), 'worked out again once it is over').not.toBe(before)
+})
+
+test('a first report made by a round under way is forecast once the round is over', async ($, on) => {
+  const { clock, release } = await pacedTurn($, on)
+  const under = round($, 2, { model: 'slow' })
+  await clock.advance(1_000)
+  await report($, { left: [MS.m, MS.s] })
+  await clock.advance(1_000)
+  expect(await forecastIn($)).toBe(null)
+  release()
+  await under
+  await clock.advance(1_000)
+  expect(await forecastIn($)).not.toBe(null)
+})
+
+test('a round that fails leaves the forecast free to move', async ($, on) => {
+  let isFailing = false
+  const usage = () => {
+    if (isFailing) throw new Error('overloaded')
+    return {}
+  }
+  const { clock } = await pacedTurn($, on, undefined, usage)
+  isFailing = true
+  await round($, 2).catch(() => {})
+  isFailing = false
+  await report($, { left: [MS.m, MS.s] })
+  await clock.advance(1_000)
+  expect(await forecastIn($)).not.toBe(null)
+})
+
+test("a turn's rounds are stored with the model each ran on, whatever the last one asked for", async ($, on) => {
+  let model = 'claude-opus-5-5'
+  const { store, kept } = loggingStore({})
+  const { clock } = await pacedTurn($, on, store, () => (model === '' ? null : { model }))
+  await report($, { left: [MS.m, MS.s] })
+  model = 'claude-sonnet-5-5'
+  await rounds($, clock, 2, 2)
+  model = ''
+  await rounds($, clock, 3, 3)
+  await $.turn.complete(aborted('t1', 31_000))
+  expect(kept('eta.rounds')!.map(r => r.model)).toEqual(['claude-opus-5-5', 'claude-opus-5-5', 'claude-sonnet-5-5'])
 })

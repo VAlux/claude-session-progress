@@ -108,17 +108,23 @@ export function forecastKey(eta: EtaTurn, tasks: readonly Task[] | null, rounds:
   return JSON.stringify([rounds, items, tasks?.map(task => [task.id, task.subject, task.status]) ?? null, waited.map(run => [run.id, run.steps])])
 }
 
-/** A loop's countdown after one more look (`after`, from `before`) with its forecast: kept while its key holds, worked out again when not, gone with the countdown. */
-export function withForecast(before: EtaTurn, after: EtaTurn, x: { key: string; spentUsd: number; left: () => Dollars | null }): EtaTurn {
-  if (after.last === null) return { ...after, cost: null }
-  const left = after.cost?.key === x.key ? after.cost.left : x.left()
-  if (left === null) return { ...after, cost: null }
+/**
+ * A loop's countdown after one more look, with its forecast: kept while its key holds, worked out again when not, gone with the countdown.
+ * With a round under way it stands as it is: Claude Code runs a round's calls, a report among them, before the round is over, when it is
+ * counted neither in what is spent nor in what is left.
+ */
+export function withForecast(eta: EtaTurn, x: { key: string; spentUsd: number; left: () => Dollars | null; isUnderway?: boolean }): EtaTurn {
+  if (eta.last === null) return { ...eta, cost: null }
+  if (x.isUnderway === true) return { ...eta, cost: eta.cost ?? null }
+  if (eta.cost?.key === x.key) return eta
+  const left = x.left()
+  if (left === null) return { ...eta, cost: null }
   const total = totalCost(x.spentUsd, left)
-  const isReplanned = after.replanned !== undefined && after.replanned !== before.replanned
+  const { replanned } = eta
   return {
-    ...after,
-    cost: { key: x.key, left },
-    firstCost: after.firstCost ?? total,
-    ...(isReplanned ? { replanned: { ...after.replanned!, costUsd: total.usd } } : {}),
+    ...eta,
+    cost: { key: x.key, left, total },
+    firstCost: eta.firstCost ?? total,
+    ...(replanned !== undefined && replanned.costUsd === undefined ? { replanned: { ...replanned, costUsd: total.usd } } : {}),
   }
 }

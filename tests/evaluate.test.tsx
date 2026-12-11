@@ -82,3 +82,9 @@ test('an item is predicted only from those before it', () => {
   expect(Math.abs(all.tokens.error - off) < 1e-9).toBe(true)
   expect(all.rounds.coverage).toBe(0)
 })
+
+test('an item that cannot be right is left out, not let spoil the rest', () => {
+  const items = byTokens(90)
+  const spoiled = items.flatMap((x, i) => (i % 8 === 0 ? [x, { ...x, toolMs: x.ms * 3 }] : [x]))
+  expect(compareTimeModels(spoiled)).toEqual(compareTimeModels(items))
+})

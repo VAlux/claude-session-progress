@@ -118,28 +118,28 @@ test('the total is what is spent and what is left', () => {
 })
 
 test('a forecast holds while its key does, and its first total is kept', () => {
-  const one = withForecast(eta(spread), eta(spread), { key: 'a', spentUsd: 0.25, left: () => dollars })
-  expect(one.cost).toEqual({ key: 'a', left: dollars })
+  const one = withForecast(eta(spread), { key: 'a', spentUsd: 0.25, left: () => dollars })
+  expect(one.cost).toEqual({ key: 'a', left: dollars, total: { usd: 1.25, lowUsd: 0.75, highUsd: 2.25 } })
   expect(one.firstCost).toEqual({ usd: 1.25, lowUsd: 0.75, highUsd: 2.25 })
-  const again = withForecast(one, one, { key: 'a', spentUsd: 9, left: () => ({ usd: 9, lowUsd: 9, highUsd: 9 }) })
+  const again = withForecast(one, { key: 'a', spentUsd: 9, left: () => ({ usd: 9, lowUsd: 9, highUsd: 9 }) })
   expect(again.cost).toEqual(one.cost)
-  const two = withForecast(one, one, { key: 'b', spentUsd: 3, left: () => ({ usd: 2, lowUsd: 1, highUsd: 3 }) })
+  const two = withForecast(one, { key: 'b', spentUsd: 3, left: () => ({ usd: 2, lowUsd: 1, highUsd: 3 }) })
   expect(two.cost!.left.usd).toBe(2)
   expect(two.firstCost).toEqual(one.firstCost)
 })
 
 test('no countdown, or no price, leaves no forecast', () => {
-  const had = eta(spread, { cost: { key: 'a', left: dollars } })
-  expect(withForecast(had, { ...had, last: null }, { key: 'a', spentUsd: 0, left: () => dollars }).cost).toBe(null)
-  expect(withForecast(had, had, { key: 'b', spentUsd: 0, left: () => null }).cost).toBe(null)
+  const had = eta(spread, { cost: { key: 'a', left: dollars, total: dollars } })
+  expect(withForecast({ ...had, last: null }, { key: 'a', spentUsd: 0, left: () => dollars }).cost).toBe(null)
+  expect(withForecast(had, { key: 'b', spentUsd: 0, left: () => null }).cost).toBe(null)
 })
 
 test('a re-plan notes the total it led to', () => {
   const replanned = { ...spread, atMs: 5, count: 1, added: 2, dropped: 0 }
-  const after = withForecast(eta(spread), eta(spread, { replanned }), { key: 'a', spentUsd: 0.5, left: () => dollars })
+  const after = withForecast(eta(spread, { replanned }), { key: 'a', spentUsd: 0.5, left: () => dollars })
   expect(after.replanned!.costUsd).toBe(1.5)
   // A later look with no new re-plan leaves it be.
-  expect(withForecast(after, after, { key: 'b', spentUsd: 4, left: () => dollars }).replanned!.costUsd).toBe(1.5)
+  expect(withForecast(after, { key: 'b', spentUsd: 4, left: () => dollars }).replanned!.costUsd).toBe(1.5)
 })
 
 test('the key changes with a round, an item, a task, or a waited-on round, and not with time', () => {
@@ -168,4 +168,15 @@ test('the summary says what the cost was estimated at, and what a re-plan made o
 test('a total under half a cent is no estimate to show', () => {
   const cost = { usd: 0.004, lowUsd: 0.002, highUsd: 0.006, tookUsd: 0.01, agentsUsd: 0 }
   expect(costAccuracy({ atMs: 0, estimatedMs: 1, lowMs: 1, highMs: 1, tookMs: 1, cost })).toBe('')
+})
+
+test('with a round under way the forecast stands, and a re-plan takes its total from the next one', () => {
+  const held = eta(spread, { cost: { key: 'a', left: dollars, total: dollars }, replanned: { ...spread, atMs: 5, count: 1, added: 2, dropped: 0 } })
+  const during = withForecast(held, { key: 'b', spentUsd: 5, left: () => dollars, isUnderway: true })
+  expect(during.cost).toEqual(held.cost)
+  expect(during.replanned!.costUsd).toBe(undefined)
+  expect(withForecast(during, { key: 'b', spentUsd: 5, left: () => dollars }).replanned!.costUsd).toBe(6)
+  const none = withForecast(eta(spread), { key: 'a', spentUsd: 5, left: () => dollars, isUnderway: true })
+  expect(none.cost).toBe(null)
+  expect(none.firstCost).toBe(undefined)
 })

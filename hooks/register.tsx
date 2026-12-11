@@ -79,7 +79,7 @@ import {
   type EtaInput,
 } from './eta'
 import { calibrated } from './calibrate'
-import { costLeft, forecastKey, priorOf, sumLeft, totalCost, withForecast } from './cost'
+import { costLeft, forecastKey, priorOf, sumLeft, withForecast } from './cost'
 import { flushHistory, loadHistory, logRowOf, seeded, type History, type LogRow, type Store } from './history'
 import { itemSample, roundSamples } from './samples'
 import { PROGRESS_SPEC, PROGRESS_TOOL, applyReport, etaLine, nudgeLine, parseReport, planChange, staleLine, workTasks } from './report'
@@ -495,18 +495,21 @@ async function flush($: Dollar, pending: EtaPending, isAborted: boolean, row: Lo
 /** A subagent's estimate as a main turn waiting on it combines it: as shown, and before calibration; its rounds so far, and what it has left to cost. */
 type Waited = { id: string; steps: number; shown: Spread | null; raw: Spread | null; left: Dollars | null }
 
-/** Which loop it is: the model it runs on, whether it is a subagent's, and what it has cost so far. */
-type Loop = { model: string | null; isAgent: boolean; spentUsd: number }
+/** The loops whose model request is under way, by subagent (`MAIN_LOOP` for the main turn's). Module state: a reload mid-request only forgets one. */
+const underway = new Set<string>()
+const MAIN_LOOP = ''
 
-const mainLoop = (l: Live): Loop => ({ model: l.model, isAgent: false, spentUsd: l.cost ?? 0 })
-const agentLoop = (run: AgentRun): Loop => ({ model: run.model ?? null, isAgent: true, spentUsd: run.cost ?? 0 })
+/** Which loop it is: the model it runs on, whether it is a subagent's, what it has cost so far, and whether a request of it is under way. */
+type Loop = { model: string | null; isAgent: boolean; spentUsd: number; isUnderway: boolean }
+
+const mainLoop = (l: Live): Loop => ({ model: l.model, isAgent: false, spentUsd: l.cost ?? 0, isUnderway: underway.has(MAIN_LOOP) })
+const agentLoop = (run: AgentRun): Loop => ({ model: run.model ?? null, isAgent: true, spentUsd: run.cost ?? 0, isUnderway: underway.has(run.id) })
 
 /** A loop at its end, with what its finished items spent, and its rounds not sampled before: when it had a countdown, whose forecasts they are for. */
-function withSamples(eta: EtaTurn, detail: Detail, loop: Loop): EtaTurn {
+function withSamples(eta: EtaTurn, detail: Detail, isAgent: boolean): EtaTurn {
   const { spans = [], ...pending } = eta.pending
-  const of = { detail, runs: eta.runs, model: loop.model, isAgent: loop.isAgent }
-  const items = spans.flatMap(span => itemSample({ ...span, ...of }) ?? [])
-  const rounds = eta.first === null ? [] : roundSamples(detail, loop.model, loop.isAgent, eta.sampledUntil)
+  const items = spans.flatMap(span => itemSample({ ...span, detail, runs: eta.runs, isAgent }) ?? [])
+  const rounds = eta.first === null ? [] : roundSamples(detail, isAgent, eta.sampledUntil)
   const last = closingAt(detail)
   return { ...eta, pending: { ...pending, items, rounds }, ...(last === null ? {} : { sampledUntil: last }) }
 }
@@ -536,7 +539,8 @@ function refreshed(eta: EtaTurn, detail: Detail, loop: Loop, tasks: EtaInput['ta
       : { ...own, estimate: combine(shown, waitedOn.map(w => w.shown)), raw: combine(raw, waitedOn.map(w => w.raw)) }
   const ticked = tickEta(learned, out, now)
   const waited = waitedOn ?? []
-  return withForecast(eta, ticked, {
+  return withForecast(ticked, {
+    isUnderway: loop.isUnderway,
     key: forecastKey(ticked, tasks, rounds, waited),
     spentUsd: loop.spentUsd,
     left: () => {
@@ -852,9 +856,12 @@ function liveStats(
   return { work, cost: run.tokensOut > 0 ? costStat(run.tokensIn, run.tokensOut, run.cost ?? 0, tier, forecast) : null, alert: run.errors > 0 ? stat('errors', run.errors, 'failed', 'error') : null }
 }
 
-/** What a running loop is forecast to cost in all, while its countdown shows. */
-const forecastOf = (eta: EtaTurn | null | undefined, spentUsd: number): Dollars | null =>
-  !config.eta || eta?.last == null || eta.cost == null ? null : totalCost(spentUsd, eta.cost.left)
+/** What a running loop is forecast to cost in all, while its countdown shows: no less than it has spent since it was worked out. */
+function forecastOf(eta: EtaTurn | null | undefined, spentUsd: number): Dollars | null {
+  if (!config.eta || eta?.last == null || eta.cost == null) return null
+  const { usd, lowUsd, highUsd } = eta.cost.total
+  return { usd: Math.max(spentUsd, usd), lowUsd: Math.max(spentUsd, lowUsd), highUsd: Math.max(spentUsd, highUsd) }
+}
 
 /**
  * Tokens and their cost, dollars first, then the total they are forecast to reach: the forecast's range drops at medium width, and narrow
@@ -950,6 +957,7 @@ export const register: Register = (on, options) => {
     // A subagent's turn is its own run's, which its first event starts: the main turn goes on.
     if (e.agentId !== undefined) return next(e)
     const now = await $.clock.now()
+    underway.delete(MAIN_LOOP)
     await update($, summary, () => null)
     // A task list that finished last turn starts this one clean; an unfinished one carries on.
     await update($, tasks, list => (list.length > 0 && list.every(t => t.status === 'completed') ? [] : list))
@@ -966,63 +974,70 @@ export const register: Register = (on, options) => {
   })
 
   on('turn.step', async function* ($, e, next) {
-    const startedAt = await $.clock.now()
-    const result = yield* next(e)
-    const usage = result.usage
-    const stepIn = usage ? usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens : 0
-    const stepOut = usage?.output_tokens ?? 0
-    const now = await $.clock.now()
-    const step = {
-      index: e.index,
-      startedAt,
-      durationMs: now - startedAt,
-      tools: result.toolUses.filter(use => use.name !== PROGRESS_TOOL).map(use => shortToolName(use.name)),
-      tokensIn: stepIn,
-      tokensOut: stepOut,
-      stopReason: result.stopReason,
-    }
-    const stepUsd = stepCost(usage?.model ?? e.model, usage)
-    if (e.agentId !== undefined) {
-      await updateAgent($, e.agentId, now, run => ({
-        ...run,
-        steps: run.steps + 1,
-        cost: (run.cost ?? 0) + stepUsd,
-        tokensIn: run.tokensIn + stepIn,
-        tokensOut: run.tokensOut + stepOut,
-        model: usage?.model ?? e.model,
-        detail: withStep(detailOf(run), step),
-      }))
-    }
-    let isCounted = true
-    await update($, live, l => {
-      isCounted = l !== null
-      if (l === null) return l
-      return {
-        ...l,
-        steps: e.agentId === undefined ? l.steps + 1 : l.steps,
-        tokensIn: l.tokensIn + stepIn,
-        tokensCached: l.tokensCached + (usage?.cache_read_input_tokens ?? 0),
-        tokensCacheWrite: (l.tokensCacheWrite ?? 0) + (usage?.cache_creation_input_tokens ?? 0),
-        tokensOut: l.tokensOut + stepOut,
-        cost: (l.cost ?? 0) + stepUsd,
-        ...(e.agentId === undefined ? {} : { agentCost: (l.agentCost ?? 0) + stepUsd }),
-        model: e.agentId === undefined ? (usage?.model ?? e.model) : l.model,
-        detail: e.agentId === undefined ? withStep(detailOf(l), step) : l.detail,
-      }
-    })
-    // A background subagent's request after the turn's end: no turn counts it.
-    if (!isCounted && e.agentId !== undefined) {
-      const run = (await read($, agents)).find(r => r.id === e.agentId)
-      const spent = {
+    const loop = e.agentId ?? MAIN_LOOP
+    underway.add(loop)
+    try {
+      const startedAt = await $.clock.now()
+      const result = yield* next(e)
+      const usage = result.usage
+      const stepIn = usage ? usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens : 0
+      const stepOut = usage?.output_tokens ?? 0
+      const now = await $.clock.now()
+      const step = {
+        index: e.index,
+        startedAt,
+        durationMs: now - startedAt,
+        tools: result.toolUses.filter(use => use.name !== PROGRESS_TOOL).map(use => shortToolName(use.name)),
         tokensIn: stepIn,
-        tokensCached: usage?.cache_read_input_tokens ?? 0,
-        tokensCacheWrite: usage?.cache_creation_input_tokens ?? 0,
         tokensOut: stepOut,
-        cost: stepUsd,
+        stopReason: result.stopReason,
+        ...(usage?.model ? { model: usage.model } : {}),
       }
-      await countAfterTurn($, spent, run?.startedAt ?? startedAt)
+      const stepUsd = stepCost(usage?.model ?? e.model, usage)
+      if (e.agentId !== undefined) {
+        await updateAgent($, e.agentId, now, run => ({
+          ...run,
+          steps: run.steps + 1,
+          cost: (run.cost ?? 0) + stepUsd,
+          tokensIn: run.tokensIn + stepIn,
+          tokensOut: run.tokensOut + stepOut,
+          model: usage?.model ?? e.model,
+          detail: withStep(detailOf(run), step),
+        }))
+      }
+      let isCounted = true
+      await update($, live, l => {
+        isCounted = l !== null
+        if (l === null) return l
+        return {
+          ...l,
+          steps: e.agentId === undefined ? l.steps + 1 : l.steps,
+          tokensIn: l.tokensIn + stepIn,
+          tokensCached: l.tokensCached + (usage?.cache_read_input_tokens ?? 0),
+          tokensCacheWrite: (l.tokensCacheWrite ?? 0) + (usage?.cache_creation_input_tokens ?? 0),
+          tokensOut: l.tokensOut + stepOut,
+          cost: (l.cost ?? 0) + stepUsd,
+          ...(e.agentId === undefined ? {} : { agentCost: (l.agentCost ?? 0) + stepUsd }),
+          model: e.agentId === undefined ? (usage?.model ?? e.model) : l.model,
+          detail: e.agentId === undefined ? withStep(detailOf(l), step) : l.detail,
+        }
+      })
+      // A background subagent's request after the turn's end: no turn counts it.
+      if (!isCounted && e.agentId !== undefined) {
+        const run = (await read($, agents)).find(r => r.id === e.agentId)
+        const spent = {
+          tokensIn: stepIn,
+          tokensCached: usage?.cache_read_input_tokens ?? 0,
+          tokensCacheWrite: usage?.cache_creation_input_tokens ?? 0,
+          tokensOut: stepOut,
+          cost: stepUsd,
+        }
+        await countAfterTurn($, spent, run?.startedAt ?? startedAt)
+      }
+      return result
+    } finally {
+      underway.delete(loop)
     }
-    return result
   })
 
   on('tool.call', async ($, e, next) => {
@@ -1200,7 +1215,7 @@ export const register: Register = (on, options) => {
         endedRun?.eta === undefined || e.reason !== 'answer'
           ? endedRun?.eta
           : learnOpenTop(endedRun.eta, closingAt(endedDetail), paceOf(endedDetail, endedRun.eta.runs), history.sizes)
-      const ended = endedRun === undefined || learned === undefined ? undefined : withSamples(learned, endedDetail, agentLoop(endedRun))
+      const ended = endedRun === undefined || learned === undefined ? undefined : withSamples(learned, endedDetail, true)
       await updateAgent($, e.agentId, now, run => ({
         ...run,
         finishedAt: now,
@@ -1318,7 +1333,7 @@ export const register: Register = (on, options) => {
         l !== null && e.reason === 'answer' && waiting === 0
           ? learnOpenTop(eta, closingAt(detail), paceOf(detail, eta.runs), history.sizes)
           : eta
-      const ended = l === null ? learned : withSamples(learned, detail, mainLoop(l))
+      const ended = l === null ? learned : withSamples(learned, detail, false)
       await flush($, ended.pending, e.reason === 'aborted', row)
       // Waiting on subagents, the countdown goes on with theirs; otherwise it is done with.
       await update($, etaTurn, x => (x === null || waiting === 0 ? null : { ...x, pending: emptyPending() }))

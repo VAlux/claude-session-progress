@@ -5,7 +5,7 @@ import type { Color } from 'claude-code'
 import type { AgentRun, CallRecord, Detail, FileChange, StatKind, StepRecord, Task } from '../types'
 import { basename, duration, plural, shortToolName, tokens } from './frames'
 
-const MAX_CALLS = 500
+export const MAX_CALLS = 500
 const MAX_FILES = 500
 const MAX_READS = 500
 const MAX_STEPS = 300

@@ -81,7 +81,8 @@ const compared = (name: string, list: readonly Guessed[]): Comparison => ({
 
 /** Both models on the stored items, in the order they finished: on all of them, by size, and by main turns and subagents; and whether the token model has earned a switch. */
 export function compareTimeModels(items: readonly ItemSample[]): { all: Comparison; groups: Comparison[]; shouldSwitch: boolean } {
-  const list = guessed(items)
+  // Tools cannot have run for longer than their item did: such an item is a mistake, and would throw the fit off.
+  const list = guessed(items.filter(x => x.ms > 0 && x.paceAtStart > 0 && x.steps > 0 && x.toolMs <= x.ms))
   const all = compared('all', list)
   const groups = [
     ...(['s', 'm', 'l', 'task'] as const).map(kind => compared(kind, list.filter(g => g.item.kind === kind))),

@@ -130,10 +130,10 @@ export type EtaTurn = {
   /** When the last request whose round was sampled started, so a subagent resumed after it answered samples only its later ones. Absent before any was. */
   sampledUntil?: number
   /**
-   * What the work left will cost, worked out when `key` (the loop's rounds and what it listed) last changed, not each second as `last` is.
-   * Null with no countdown or no price; absent before the first look, and on a turn kept from before it existed.
+   * What the work left will cost, and the loop in all, worked out when `key` (the loop's rounds and what it listed) last changed, not each
+   * second as `last` is. Null with no countdown or no price; absent before the first look, and on a turn kept from before it existed.
    */
-  cost?: { key: string; left: Dollars } | null
+  cost?: { key: string; left: Dollars; total: Dollars } | null
   /** The first forecast of what the turn costs in all, for the summary and the log. Absent before it, and on a turn kept from before it existed. */
   firstCost?: Dollars
 }
@@ -156,8 +156,20 @@ export type CallRecord = {
 /** Lines a file's writes added and removed; null where the change could not be measured (a notebook cell). */
 export type FileChange = { path: string; added: number | null; removed: number | null }
 
-/** One model request of a turn: what it asked to run and what it cost. `startedAt` is absent on a record kept from before it existed. */
-export type StepRecord = { index: number; startedAt?: number; durationMs: number; tools: string[]; tokensIn: number; tokensOut: number; stopReason: string | null }
+/**
+ * One model request of a turn: what it asked to run and what it cost. `model` is the one that answered, absent when it said no usage; that
+ * and `startedAt` are absent on a record kept from before they existed.
+ */
+export type StepRecord = {
+  index: number
+  startedAt?: number
+  durationMs: number
+  tools: string[]
+  tokensIn: number
+  tokensOut: number
+  stopReason: string | null
+  model?: string
+}
 
 /** What a band's stats open onto: the calls, files, reads, steps and subagents of one turn or one subagent's run. */
 export type Detail = {
