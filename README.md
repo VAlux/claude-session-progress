@@ -38,7 +38,7 @@ Read it top to bottom:
 - **`2/7 items · 13s`**: how many of the reported items are done, and how long the turn has run.
 - **The bar and `~50s left`**: how much of the work is behind it, and the countdown for the rest.
 - **`⚒ 3 calls  ↻ 2 rounds  ✎ 2 files +14 −1  ⌕ 1 read`**, on the left: what the turn has done so far: tool calls, rounds (model requests), files changed with lines added and removed, and files read. Each number is drawn bright and its unit dim.
-- **`⇅ $0.10 · 66k in · 1.2k out`**, on the right where the bar ends: what it has cost so far, then the tokens in and out. Click any count to see the list behind it.
+- **`⇅ $0.10 · 66k in · 1.2k out`**, on the right where the bar ends: what it has cost so far, then the tokens in and out. Once there is a countdown, it also says what the turn will likely cost in all: `⇅ $0.31 of ~$0.70 ($0.55–0.95) · 210k in`. Click any count to see the list behind it.
 - A failed call shows in red at the right of the top row (`⚠ 1 failed`), next to the clock, rather than among the counts.
 - **`↳ editing plan.md`**: what is running right now.
 - **The steps**: ✓ done, ◐ in progress, ○ still to do.
@@ -53,7 +53,7 @@ The bar fills and turns green, and the band becomes a summary: `✓ Task complet
 failed   1 call
 changed  4 files +156 −11
 work     15 calls · 10 rounds · 1 read
-cost     $0.22 · 367k in (89% cached) · 5.1k out · claude-sonnet-5-5
+cost     $0.22 · estimated ~$0.18 ($0.14–0.25) · 367k in (89% cached) · 5.1k out · claude-sonnet-5-5
 tools    Edit 8 · Write 3 · Bash 3 · Read 1
 time     estimated ~20s for 2 items · took 38s · re-planned (+6 −1) → a few seconds left at 4s
 ```
@@ -83,14 +83,14 @@ Nothing is sent anywhere: what it learns stays in a small file under your Claude
 
 | | |
 | --- | --- |
-| **While Claude works** | A pulsing spinner and the step Claude is on, an animated bar, elapsed time, and a row of counts, each with its own icon. On the left, the work: ⚒ calls, ⑂ subagents, ↻ rounds (model requests), ✎ files changed with the lines added and removed, ⌕ files read. On the right, ⇅ the estimated cost in USD, then tokens in and out. A failure (⚠) sits in red at the right of the top row. Below them, what is running right now. |
+| **While Claude works** | A pulsing spinner and the step Claude is on, an animated bar, elapsed time, and a row of counts, each with its own icon. On the left, the work: ⚒ calls, ⑂ subagents, ↻ rounds (model requests), ✎ files changed with the lines added and removed, ⌕ files read. On the right, ⇅ the estimated cost in USD, then tokens in and out; with a countdown, the cost, the total it is heading for and its range, then tokens in (see [What it will cost](#what-it-will-cost)). A failure (⚠) sits in red at the right of the top row. Below them, what is running right now. |
 | **When you click a count** | Its details open under the row (see [Details](#details)). Click it again to close them. |
 | **When the steps are known** | The headline names the step in progress, and the bar moves toward the end as the countdown runs down. The items Claude reports are listed under the bar with ✓ done, ◐ in progress and ○ to do. A task list's are not, because Claude Code already draws its own. |
 | **How long is left** | Once Claude has said what is left, the bar's label counts it down: `~4m left (3–6m)`, then `~1m 30s left`, then `a few seconds left`. It turns amber with `↑` for a few seconds when the estimate grows. When the plan changes, the bar moves to where the new estimate puts it, back or forward, and the label names the change (`+2 items · ~6m left ↑`). See [When the plan changes](#when-the-plan-changes). |
 | **When Claude waits on subagents** | While the only calls Claude is waiting on are the subagents it started this turn, and after a turn that ends while they still run, the headline says *Waiting for N subagents* (not *Task complete*) and the head row counts them done out of started: `2/5 subagents`. With two or more, the bar fills by that share, moving on as each one answers, and its label is the longest countdown among those still running. One with no countdown yet does not hide the others', and with none at all the label is empty. A single subagent's wait follows its own countdown instead. Subagents an earlier turn started are not counted, unless the turn has ended with them still running. A turn that sends subagents to the background and ends at once gets the band too, 8 seconds in for two or more subagents (as for a plan of two or more steps) and 20 for one. It stays through Claude's short turns between their answers and goes away when the last one answers. |
 | **In a subagent's transcript** | Open a subagent from the tasks list and the band follows that subagent alone: its current task or activity, its own task list or report, its countdown and bar, its tool calls, files, tokens and time. When it answers, the band says *Subagent complete*. A subagent the band never saw (one that started before the mod loaded) gets no band, rather than the main one's. |
-| **When the band is narrow** | From 70 to 99 columns, rounds and reads fold behind one `⋯ 2 more` button that opens them on a row of their own, and the output tokens drop. Under 70 columns each count is its icon and number, subagents fold too, and the top row keeps only the clock. A failure is never folded. |
-| **When it finishes** | The bar fills and turns green, or amber if you interrupted it, or red on an error. The summary is a ledger of labelled rows: `failed`, `changed`, `work` (calls, subagents, rounds, reads, tasks), `cost` (the estimated cost in USD, tokens in and out with the cache share, the model), `tools` (the most-used ones), `time`, how long the first estimate said the turn would take against how long it took (`estimated ~7m (4–10m) · took 7m 40s`, when the turn had a countdown and ended with nothing left running; after a re-plan it also says what changed, see [When the plan changes](#when-the-plan-changes)), and, from the second turn on, a `session` row of totals, cost included. It leaves the turn's time to Claude Code's own closing line (`Brewed for 5m 59s`). |
+| **When the band is narrow** | From 70 to 99 columns, rounds and reads fold behind one `⋯ 2 more` button that opens them on a row of their own, and the output tokens and the cost forecast's range drop. Under 70 columns each count is its icon and number (`$0.31/~$0.70` for the cost), subagents fold too, and the top row keeps only the clock. A failure is never folded. |
+| **When it finishes** | The bar fills and turns green, or amber if you interrupted it, or red on an error. The summary is a ledger of labelled rows: `failed`, `changed`, `work` (calls, subagents, rounds, reads, tasks), `cost` (the estimated cost in USD, what the first forecast said it would be when the turn has a `time` row, tokens in and out with the cache share, the model), `tools` (the most-used ones), `time`, how long the first estimate said the turn would take against how long it took (`estimated ~7m (4–10m) · took 7m 40s`, when the turn had a countdown and ended with nothing left running; after a re-plan it also says what changed, see [When the plan changes](#when-the-plan-changes)), and, from the second turn on, a `session` row of totals, cost included. It leaves the turn's time to Claude Code's own closing line (`Brewed for 5m 59s`). |
 | **On your next prompt** | The summary goes away. |
 
 ## Details
@@ -155,7 +155,21 @@ It also checks itself against your past turns. Each turn's first estimate is kep
 
 There is no countdown before Claude has said what is left — a report or a task list — while a subagent the turn waits on has none (with two or more waited on, while none of them has one), once Claude reports nothing left yet keeps working, and once an item runs far past its range (twice its top) with no report for 12 rounds.
 
-What it learns is kept in the mod's own store, a JSON file under your Claude Code configuration directory: samples per size, the last 10 run times of each command per project, kept by a hash of the command rather than its text, and each turn's first estimate, as shown and before that correction, against what followed (the last 200), which is what the correction is worked out from, and how its accuracy can be judged on your own turns. Each report is a tool call Claude makes alongside its others: tens of output tokens, and no extra model request. The tool's definition also adds a few hundred input tokens to each request, and a report Claude sends on its own costs a round. Most of those were a last `done` sent just before the answer, which is why Claude is asked to skip it. Each reminder, when a turn gets one, is under 100 input tokens. Its rows are hidden from the transcript.
+### What it will cost
+
+The forecast turns the time left into rounds, at the mean time this turn's rounds have taken, and prices each one at the model's list prices. A round reads the whole prompt again from the cache, adds to it, and writes an answer, so each costs a little more than the one before. How much a round adds and writes comes from this turn's rounds so far, leaning on your past turns' while there are few. A command's measured time costs nothing but the round that starts it. The forecast total is what the turn has spent plus all of that, and its range is the countdown's range, priced the same way.
+
+It moves when a round finishes or the plan changes, rather than each second: a long command takes time, but spends nothing. While Claude waits on subagents, what each has left adds up, where their times overlap. There is no forecast without a countdown, for a model with no known price, or once the turn has ended. What background subagents spend after that is still counted, in the session's totals and, for the turn that started them, in the summary.
+
+The summary's `cost` row compares the first forecast with the whole bill, subagents included. After a re-plan it gives the total that led to instead of the range:
+
+```
+cost     $1.08 · estimated ~$0.70 → ~$1.10 after re-plan · 1.2M in (93% cached) · 14k out · claude-opus-5-5
+```
+
+### What it remembers
+
+What it learns is kept in the mod's own store, a JSON file under your Claude Code configuration directory: samples per size, the last 10 run times of each command per project, kept by a hash of the command rather than its text, and each turn's first estimate, as shown and before that correction, against what followed (the last 200), which is what the correction is worked out from, and how its accuracy can be judged on your own turns. It also keeps the first cost forecast against what the turn cost, the tokens of the last 200 rounds of main turns and of subagents, and the last 500 finished items: each one's size, time, rounds and tokens, with the model's name and whether a subagent did it, and nothing of what the work was. The items change no estimate yet (see [Develop](#develop)). Each report is a tool call Claude makes alongside its others: tens of output tokens, and no extra model request. The tool's definition also adds a few hundred input tokens to each request, and a report Claude sends on its own costs a round. Most of those were a last `done` sent just before the answer, which is why Claude is asked to skip it. Each reminder, when a turn gets one, is under 100 input tokens. Its rows are hidden from the transcript.
 
 ## When it appears
 
@@ -186,7 +200,7 @@ To make the band your only task view, hide Claude Code's own list with `ctrl+t` 
 ## Good to know
 
 - It draws in the terminal and in the desktop app. The desktop band is drawn as the app draws its own controls rather than in terminal characters: a slim bar as wide as the band, a turning spinner, small icons for each status and count, and smaller type for the counts and notes. Its bar moves on with each redraw, once a second, instead of shimmering, and the finish lands at once instead of easing in. The VS Code extension and the mobile app have no band above the prompt, so they show nothing extra.
-- Costs are estimates: each model step's tokens at Anthropic's list prices (the table at the top of [`hooks/frames.ts`](hooks/frames.ts)), subagents included. A model missing from the table adds nothing, and a plan's discount or a different provider's rate is not reflected.
+- Costs, and the forecast of them, are estimates: each model step's tokens at Anthropic's list prices (the table at the top of [`hooks/frames.ts`](hooks/frames.ts)), subagents included. A model missing from the table adds nothing and has no forecast, and a plan's discount or a different provider's rate is not reflected.
 - The countdown is an estimate: early on it rests on few items and Claude's own sizing, and the summary's `time` row shows how far off it was, and how far the plan changed on the way.
 - A command's learned time includes any wait for you to approve it, so a run you approved slowly reads long until later runs push it out. A refused command is never learned.
 - Collapse the band at any time with `ctrl+x ctrl+a`, or with the `[-]` mark at its right edge; Claude Code's spinner line comes back until you open it again.
@@ -203,11 +217,22 @@ claude plugin validate ./claude-session-progress
 claude plugin test ./claude-session-progress
 ```
 
+The mod times items by rounds, but a round that reads one file and one that writes 300 lines take very different times. Whether timing them by their tokens would do better is a question for your own turns, so the mod records each finished item, and a script (Node 22.15 or later) guesses each one both ways from those before it:
+
+```sh
+node --experimental-strip-types scripts/compare-time-models.mts
+```
+
+The time model should change only if tokens cut the usual error by at least 15% over at least 50 items, with a range that holds about as many of them.
+
 | Path | What it holds |
 | --- | --- |
 | [`hooks/register.tsx`](hooks/register.tsx) | The hooks: turn and tool tracking, task lists, the system-prompt lines, the band |
 | [`hooks/details.ts`](hooks/details.ts) | What each count opens onto: the per-call, per-file and per-step records, line counting, and the detail rows |
 | [`hooks/eta.ts`](hooks/eta.ts) | The countdown: pace, each item's spread, the total, the fill, and what a loop learns |
+| [`hooks/cost.ts`](hooks/cost.ts) | The cost forecast: the countdown's time as rounds, and what each round costs |
+| [`hooks/samples.ts`](hooks/samples.ts) | What finished items and rounds spent, as the store keeps it |
+| [`hooks/evaluate.ts`](hooks/evaluate.ts) | The comparison of time models behind [`scripts/compare-time-models.mts`](scripts/compare-time-models.mts) |
 | [`hooks/report.ts`](hooks/report.ts) | The `progress` tool, its prompt line, and reading reports into a work list |
 | [`hooks/history.ts`](hooks/history.ts) | The countdown's samples in the mod's store |
 | [`hooks/frames.ts`](hooks/frames.ts) | Bar and spinner frames (terminal cells; the desktop bar's runs and spinner), formatting |
