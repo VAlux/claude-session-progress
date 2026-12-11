@@ -14,8 +14,32 @@ export type Dollars = { usd: number; lowUsd: number; highUsd: number }
 /** One model request's tokens: what it wrote, and how much longer its prompt was than the one before's; null for a loop's first, or after a compaction. */
 export type RoundSample = { model: string; isAgent: boolean; out: number; growth: number | null }
 
-/** Samples a loop gathered and has not yet written: round-equivalents by kind, and milliseconds by command key. */
-export type EtaPending = { sizes: Partial<Record<SampleKind, number[]>>; commands: Record<string, number[]> }
+/**
+ * A finished item as the store keeps it, for judging a token-based time model: its time, its requests and their output, how much longer it
+ * left the prompt, its tools' time, and the pace (the median round) when it began.
+ */
+export type ItemSample = {
+  kind: SampleKind
+  model: string
+  isAgent: boolean
+  ms: number
+  steps: number
+  tokensOut: number
+  ctxGrowth: number
+  toolMs: number
+  paceAtStart: number
+}
+
+/**
+ * Samples a loop gathered and has not yet written: round-equivalents by kind, milliseconds by command key, and what its finished items and
+ * its rounds spent (both absent when there are none, and on a turn kept from before they existed).
+ */
+export type EtaPending = {
+  sizes: Partial<Record<SampleKind, number[]>>
+  commands: Record<string, number[]>
+  items?: ItemSample[]
+  rounds?: RoundSample[]
+}
 
 /** One item of a `progress` report: sized, or named by the command that running is the item. */
 export type WorkItem = { do: string; size?: 's' | 'm' | 'l'; run?: string }
@@ -86,6 +110,8 @@ export type EtaTurn = {
   rebase?: Rebase
   /** The plan changes since the first estimate, for the summary. Absent before the first, and on a turn kept from before it existed. */
   replanned?: Replanned
+  /** When the last request whose round was sampled started, so a subagent resumed after it answered samples only its later ones. Absent before any was. */
+  sampledUntil?: number
 }
 
 /** One tool call as a band's details list it; `agentId` marks a subagent's. */
@@ -204,6 +230,8 @@ export type AgentRun = {
   lastActivity: string | null
   tokensIn: number
   tokensOut: number
+  /** The model its last request ran on. Absent before its first, and on a run kept from before it existed. */
+  model?: string | null
   /** Absent on a run kept from before it existed. */
   detail?: Detail
   /** Its own TodoWrite / TaskCreate list, which never replaces the main one. */

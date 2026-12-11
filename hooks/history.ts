@@ -1,21 +1,21 @@
 // The countdown's memory across sessions: how long each size of item and each command took, in the mod's own store.
 
-import type { EtaPending, EtaTurn, SampleKind, Spread } from '../types'
+import type { EtaPending, EtaTurn, RoundSample, SampleKind, Spread } from '../types'
 import { NO_CALIBRATION, calibrationOf, type Calibration } from './calibrate'
 import { SEEDS, type Sizes } from './eta'
 
-const KEY = { version: 'eta.version', sizes: 'eta.sizes', commands: 'eta.commands', log: 'eta.log' } as const
+const KEY = { version: 'eta.version', sizes: 'eta.sizes', commands: 'eta.commands', log: 'eta.log', rounds: 'eta.rounds', items: 'eta.items' } as const
 const VERSION = 1
 
-/** How much the store keeps: samples per kind, runs per command, commands per project, projects, and log rows. */
-export type Bounds = { sizes: number; runs: number; commands: number; projects: number; log: number }
-export const BOUNDS: Bounds = { sizes: 50, runs: 10, commands: 100, projects: 50, log: 200 }
+/** How much the store keeps: samples per kind, runs per command, commands per project, projects, log rows, rounds (main turns' and subagents' each), and items. */
+export type Bounds = { sizes: number; runs: number; commands: number; projects: number; log: number; rounds: number; items: number }
+export const BOUNDS: Bounds = { sizes: 50, runs: 10, commands: 100, projects: 50, log: 200, rounds: 200, items: 500 }
 
 /** One turn's first estimate against what followed; `raw` is that estimate before calibration, absent on rows from before it. `plan` only on rows from when plan files were read. */
 export type LogRow = { at: number; firstAtMs: number; estimatedMs: number; lowMs: number; highMs: number; tookMs: number; source: 'progress' | 'tasks' | 'plan'; raw?: Spread }
 
-/** What the estimator reads: every kind's samples, this project's command runs, and the correction past turns call for. */
-export type History = { sizes: Sizes; commands: Record<string, number[]>; calibration: Calibration }
+/** What the estimator reads: every kind's samples, this project's command runs, the correction past turns call for, and past rounds' tokens. */
+export type History = { sizes: Sizes; commands: Record<string, number[]>; calibration: Calibration; rounds: RoundSample[] }
 
 /** The part of `$.store` the history uses. */
 export type Store = { get: (key: string) => Promise<unknown>; set: (key: string, value: unknown) => Promise<void> }
@@ -28,7 +28,7 @@ const isTimes = (v: unknown): v is number[] => Array.isArray(v) && v.length > 0 
 const asRecord = (v: unknown): Record<string, unknown> => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {})
 
 /** The history before anything is learned. */
-export const seeded = (): History => ({ sizes: readSizes(undefined), commands: {}, calibration: NO_CALIBRATION })
+export const seeded = (): History => ({ sizes: readSizes(undefined), commands: {}, calibration: NO_CALIBRATION, rounds: [] })
 
 /** Every kind's stored samples; a kind missing or unreadable takes its seeds. */
 export function readSizes(stored: unknown): Sizes {
@@ -102,6 +102,22 @@ export function appendLog(stored: unknown, row: LogRow, max = BOUNDS.log): LogRo
   return [...readLog(stored), row].slice(-max)
 }
 
+const isRound = (v: unknown): v is RoundSample => {
+  const r = asRecord(v)
+  return typeof r.model === 'string' && typeof r.isAgent === 'boolean' && typeof r.out === 'number' && (r.growth === null || typeof r.growth === 'number')
+}
+
+/** The stored rounds, without the ones that cannot be read. */
+export function readRounds(stored: unknown): RoundSample[] {
+  return Array.isArray(stored) ? stored.filter(isRound) : []
+}
+
+/** The stored rounds with a turn's added, main turns' and subagents' each keeping their last `max`, so one kind never crowds the other out. */
+export function mergeRounds(stored: unknown, added: readonly RoundSample[], max = BOUNDS.rounds): RoundSample[] {
+  const all = [...readRounds(stored), ...added]
+  return [...all.filter(r => !r.isAgent).slice(-max), ...all.filter(r => r.isAgent).slice(-max)]
+}
+
 /** A turn's log row: its first estimate, as shown and before calibration, against the time it took from there. */
 export function logRowOf(first: NonNullable<EtaTurn['first']>, tookMs: number, at: number): LogRow {
   return {
@@ -127,6 +143,7 @@ export async function loadHistory(store: Store, project: string): Promise<Histor
       sizes: readSizes(await store.get(KEY.sizes)),
       commands: readCommands(await store.get(KEY.commands), project),
       calibration: calibrationOf(readLog(await store.get(KEY.log))),
+      rounds: readRounds(await store.get(KEY.rounds)),
     }
   } catch {
     return seeded()
@@ -139,6 +156,8 @@ const halved = (b: Bounds): Bounds => ({
   commands: Math.ceil(b.commands / 2),
   projects: Math.ceil(b.projects / 2),
   log: Math.ceil(b.log / 2),
+  rounds: Math.ceil(b.rounds / 2),
+  items: Math.ceil(b.items / 2),
 })
 
 /**
@@ -148,15 +167,22 @@ const halved = (b: Bounds): Bounds => ({
 export async function flushHistory(store: Store, project: string, pending: EtaPending, now: number, row: LogRow | null): Promise<History | null> {
   const hasSizes = Object.values(pending.sizes).some(list => (list?.length ?? 0) > 0)
   const hasCommands = Object.values(pending.commands).some(list => list.length > 0)
-  if (!hasSizes && !hasCommands && row === null) return null
+  const added = { rounds: pending.rounds ?? [], items: pending.items ?? [] }
+  if (!hasSizes && !hasCommands && row === null && added.rounds.length === 0 && added.items.length === 0) return null
   // One read before any write: a retry merges from it again, so a pass that failed halfway is never counted twice.
-  let stored: { sizes: unknown; commands: unknown; log: unknown }
+  let stored: { sizes: unknown; commands: unknown; log: unknown; rounds: unknown; items: unknown }
   try {
     const version = await store.get(KEY.version)
     // A newer release's data (a dev copy beside an installed one) is read by that release alone, and never written over.
     if (typeof version === 'number' && version > VERSION) return null
     const get = async (key: string) => (isCurrent(version) ? await store.get(key) : undefined)
-    stored = { sizes: await get(KEY.sizes), commands: await get(KEY.commands), log: await get(KEY.log) }
+    stored = {
+      sizes: await get(KEY.sizes),
+      commands: await get(KEY.commands),
+      log: await get(KEY.log),
+      rounds: await get(KEY.rounds),
+      items: await get(KEY.items),
+    }
   } catch {
     return null
   }
@@ -165,11 +191,14 @@ export async function flushHistory(store: Store, project: string, pending: EtaPe
       const sizes = mergeSizes(stored.sizes, pending.sizes, bounds.sizes)
       const commands = mergeCommands(stored.commands, project, pending.commands, now, bounds)
       const log = row === null ? readLog(stored.log) : appendLog(stored.log, row, bounds.log)
+      const rounds = mergeRounds(stored.rounds, added.rounds, bounds.rounds)
       await store.set(KEY.version, VERSION)
       await store.set(KEY.sizes, sizes)
       await store.set(KEY.commands, commands)
       if (row !== null) await store.set(KEY.log, log)
-      return { sizes, commands: readCommands(commands, project), calibration: calibrationOf(log) }
+      if (added.rounds.length > 0) await store.set(KEY.rounds, rounds)
+      if (added.items.length > 0) await store.set(KEY.items, [...(Array.isArray(stored.items) ? stored.items : []), ...added.items].slice(-bounds.items))
+      return { sizes, commands: readCommands(commands, project), calibration: calibrationOf(log), rounds }
     } catch {
       // Over the store's 4 MiB, say: the second pass keeps half as much.
     }

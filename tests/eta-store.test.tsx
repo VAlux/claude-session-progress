@@ -16,6 +16,7 @@ import {
   type LogRow,
   type Store,
 } from '../hooks/history'
+import type { ItemSample, RoundSample } from '../types'
 
 const json = (v: unknown) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)))
 
@@ -182,4 +183,30 @@ test('a log row keeps the first estimate as shown and before calibration; a turn
   expect(appendLog([], logRowOf(first, 100_000, 7))[0]?.raw, 'the store keeps it').toEqual(raw)
   expect(readLog([row(1), { at: 'nope' }, 'garbage'])).toHaveLength(1)
   expect(readLog('garbage')).toEqual([])
+})
+
+test('rounds and items are kept to their bounds, main turns and subagents apart', async () => {
+  const { store, data } = memoryStore()
+  const round = (isAgent: boolean): RoundSample => ({ model: 'm', isAgent, out: 1, growth: 1 })
+  const main = Array.from({ length: 5 }, () => round(false))
+  const agents = Array.from({ length: 250 }, () => round(true))
+  const written = await flushHistory(store, '/repo', { sizes: {}, commands: {}, rounds: [...main, ...agents] }, 1, null)
+  expect(written!.rounds.filter(r => !r.isAgent)).toHaveLength(5)
+  expect(written!.rounds.filter(r => r.isAgent)).toHaveLength(200)
+  expect((await loadHistory(store, '/repo')).rounds).toHaveLength(205)
+  const item: ItemSample = { kind: 's', model: 'm', isAgent: false, ms: 1, steps: 1, tokensOut: 1, ctxGrowth: 0, toolMs: 0, paceAtStart: 1 }
+  const again = await flushHistory(store, '/repo', { sizes: {}, commands: {}, items: Array.from({ length: 501 }, () => item) }, 1, null)
+  expect(data.get('eta.items')).toHaveLength(500)
+  expect(again!.rounds, 'the rounds stored before').toHaveLength(205)
+})
+
+test('a turn that adds no round or item writes neither', async () => {
+  const { store, data } = memoryStore()
+  await flushHistory(store, '/repo', { sizes: { s: [2] }, commands: {} }, 1, null)
+  expect(data.has('eta.rounds') || data.has('eta.items')).toBe(false)
+})
+
+test('a store from before rounds were kept loads with none, and unreadable ones are dropped', async () => {
+  expect((await loadHistory(memoryStore({ 'eta.version': 1 }).store, '/repo')).rounds).toEqual([])
+  expect((await loadHistory(memoryStore({ 'eta.version': 1, 'eta.rounds': [{ out: 'x' }, 7] }).store, '/repo')).rounds).toEqual([])
 })

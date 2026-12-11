@@ -583,11 +583,12 @@ test("the summary's estimate is the calibrated one the band showed", async ($, o
   expect(has(await seen($, 'terminal', false), /^estimated ~3m/)).toBe(true)
 })
 
-/** A store in memory, as `mock.store` keeps one, holding `entries` at the start; it also hands back the last row the mod wrote to its log. */
+/** A store in memory, as `mock.store` keeps one, holding `entries` at the start; it also hands back the last row the mod wrote to its log, and what it keeps by key. */
 function loggingStore(entries: Record<string, unknown>) {
   let log: LogRow[] = []
+  const data = new Map<string, unknown>(Object.entries(entries))
+  const kept = (key: string) => data.get(key) as Record<string, unknown>[] | undefined
   const store = (on: On) => {
-    const data = new Map<string, unknown>(Object.entries(entries))
     on('store.get', ($, e) => ({ value: data.get(e.key) }))
     on('store.set', ($, e) => {
       data.set(e.key, JSON.parse(JSON.stringify(e.value)))
@@ -595,7 +596,7 @@ function loggingStore(entries: Record<string, unknown>) {
       return { value: undefined }
     })
   }
-  return { store, lastRow: () => log[log.length - 1] }
+  return { store, lastRow: () => log[log.length - 1], kept }
 }
 
 test('a turn logs its first estimate before calibration beside the calibrated one it showed', async ($, on) => {
@@ -676,4 +677,41 @@ test("a main turn waiting on a subagent logs the subagent's estimate before cali
   await $.turn.complete(done('t1', 30_000))
   // a1's `l` at 10 s in: 110 s and a round, 120 s before calibration (about 3m 34s after it).
   expect(Math.round(lastRow()?.raw?.ms ?? 0)).toBe(120_000)
+})
+
+test("a finished item and its turn's rounds are sampled into the store", async ($, on) => {
+  const { store, kept } = loggingStore({})
+  const { clock } = await pacedTurn($, on, store)
+  await report($, { left: [MS.m, MS.s] })
+  await rounds($, clock, 2, 3)
+  await clock.advance(1_000)
+  await report($, { done: 1 })
+  await rounds($, clock, 4, 4)
+  await $.turn.complete(done('t1', 41_000))
+  const items = kept('eta.items') ?? []
+  const first = { kind: 'm', model: 'claude-opus-5-5', isAgent: false, ms: 21_000, steps: 2, tokensOut: 20, ctxGrowth: 0, toolMs: 0, paceAtStart: 10_000 }
+  expect(items[0]).toEqual(first)
+  expect(kept('eta.rounds')).toHaveLength(5)
+  expect(kept('eta.rounds')![1]).toEqual({ model: 'claude-opus-5-5', isAgent: false, out: 10, growth: 0 })
+})
+
+test('a turn with no estimate samples no rounds', async ($, on) => {
+  const { store, kept } = loggingStore({})
+  await pacedTurn($, on, store)
+  await $.turn.complete(done('t1', 20_000))
+  expect(kept('eta.rounds')).toBe(undefined)
+})
+
+test("a resumed subagent's earlier rounds are sampled once", async ($, on) => {
+  const { store, kept } = loggingStore({})
+  const clock = await withSubagent($, on, store) // rounds 0 and 1
+  await report($, { left: [{ do: 'a', size: 's' }] }, 'a1')
+  await rounds($, clock, 2, 4, { agentId: 'a1' })
+  await $.turn.complete({ ...done('a1-turn', 40_000), agentId: 'a1' } as never)
+  expect(kept('eta.rounds')).toHaveLength(5)
+  expect(kept('eta.rounds')!.every(r => r.isAgent === true)).toBe(true)
+  await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a1' } as never)
+  await rounds($, clock, 5, 6, { agentId: 'a1' })
+  await $.turn.complete({ ...done('a1-turn-2', 20_000), agentId: 'a1' } as never)
+  expect(kept('eta.rounds')).toHaveLength(7)
 })

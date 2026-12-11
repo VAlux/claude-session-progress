@@ -1,6 +1,6 @@
 // The countdown's arithmetic: from samples of how long items took, how long the work left will take, and how far the bar has come.
 
-import type { CallRecord, Detail, EtaPending, EtaTurn, PlanChange, SampleKind, Spread, StepRecord, Task, Work, WorkItem } from '../types'
+import type { CallRecord, Detail, EtaPending, EtaTurn, ItemSample, PlanChange, SampleKind, Spread, StepRecord, Task, Work, WorkItem } from '../types'
 import { shownMs } from './frames'
 
 export type Sizes = Record<SampleKind, number[]>
@@ -280,21 +280,29 @@ export function freshEta(startedAt: number): EtaTurn {
 
 const median = (rounds: readonly number[]) => quantile([...rounds].sort(byNumber), 0.5)
 
-/** Adds one finished item's round-equivalents to its kind's samples, and to the sums *c* is made of. */
-function withFinished(eta: EtaTurn, kind: SampleKind, rounds: number, sizes: Sizes): EtaTurn {
+/** What an item of a kind spent between two times, as the store keeps it; null when that cannot be told. */
+export type Sampler = (kind: SampleKind, since: number, until: number) => ItemSample | null
+
+/** Adds one finished item's round-equivalents to its kind's samples and to the sums *c* is made of, and what it spent. */
+function withFinished(eta: EtaTurn, kind: SampleKind, rounds: number, sizes: Sizes, spent: ItemSample | null): EtaTurn {
   if (!Number.isFinite(rounds) || !(rounds > 0)) return eta
   return {
     ...eta,
     actual: eta.actual + rounds,
     estimated: eta.estimated + median(sizes[kind]),
-    pending: { ...eta.pending, sizes: { ...eta.pending.sizes, [kind]: [...(eta.pending.sizes[kind] ?? []), rounds] } },
+    pending: {
+      ...eta.pending,
+      sizes: { ...eta.pending.sizes, [kind]: [...(eta.pending.sizes[kind] ?? []), rounds] },
+      ...(spent === null ? {} : { items: [...(eta.pending.items ?? []), spent] }),
+    },
   }
 }
 
 /** Learns a Progress item that finished on its own: a sized one's time goes to its size; a `run` item's is learned from its Bash call. */
-export function learnItem(eta: EtaTurn, finished: { item: WorkItem; since: number }, now: number, pace: number | null, sizes: Sizes): EtaTurn {
+export function learnItem(eta: EtaTurn, finished: { item: WorkItem; since: number }, now: number, pace: number | null, sizes: Sizes, sample?: Sampler): EtaTurn {
   if (finished.item.run !== undefined || pace === null || !(pace > 0)) return eta
-  return withFinished(eta, finished.item.size ?? 'm', (now - finished.since) / pace, sizes)
+  const kind = finished.item.size ?? 'm'
+  return withFinished(eta, kind, (now - finished.since) / pace, sizes, sample?.(kind, finished.since, now) ?? null)
 }
 
 /** When a loop's closing round began: its last request's start; null before any request, or one with no start. */
@@ -304,17 +312,17 @@ export const closingAt = (detail: Detail): number | null => detail.stepLog[detai
  * At a loop's answer, the one item still listed: Claude was on it until the closing round began, so it is learned like one reported done.
  * With more than one still listed there is no telling which took the time; a `run` item is learned from its Bash call.
  */
-export function learnOpenTop(eta: EtaTurn, closing: number | null, pace: number | null, sizes: Sizes): EtaTurn {
+export function learnOpenTop(eta: EtaTurn, closing: number | null, pace: number | null, sizes: Sizes, sample?: Sampler): EtaTurn {
   const work = eta.work
   if (work === null || work.items.length !== 1 || closing === null || !(closing > work.topSince)) return eta
   const top = work.items[0]!
   // Marked finished, so a subagent sent another message later never learns it again.
-  const learned = learnItem(eta, { item: top, since: work.topSince }, closing, pace, sizes)
+  const learned = learnItem(eta, { item: top, since: work.topSince }, closing, pace, sizes, sample)
   return { ...learned, work: { items: [], finished: [...work.finished, top.do], topSince: closing } }
 }
 
 /** Notes when each task came into progress, and learns the ones that finished since, each once. */
-export function learnTasks(eta: EtaTurn, list: readonly Task[], now: number, pace: number | null, sizes: Sizes): EtaTurn {
+export function learnTasks(eta: EtaTurn, list: readonly Task[], now: number, pace: number | null, sizes: Sizes, sample?: Sampler): EtaTurn {
   let out = eta
   for (const task of list) {
     const key = taskKey(task)
@@ -323,7 +331,7 @@ export function learnTasks(eta: EtaTurn, list: readonly Task[], now: number, pac
       out = { ...out, since: { ...out.since, [key]: now } }
     } else if (task.status === 'completed' && since !== undefined && !out.counted.includes(key)) {
       out = { ...out, counted: [...out.counted, key] }
-      if (pace !== null && pace > 0) out = withFinished(out, 'task', (now - since) / pace, sizes)
+      if (pace !== null && pace > 0) out = withFinished(out, 'task', (now - since) / pace, sizes, sample?.('task', since, now) ?? null)
     }
   }
   return out

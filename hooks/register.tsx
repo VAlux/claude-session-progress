@@ -73,9 +73,11 @@ import {
   UP_MS,
   withReplan,
   type EtaInput,
+  type Sampler,
 } from './eta'
 import { calibrated } from './calibrate'
 import { flushHistory, loadHistory, logRowOf, seeded, type History, type LogRow, type Store } from './history'
+import { itemSample, roundSamples } from './samples'
 import { PROGRESS_SPEC, PROGRESS_TOOL, applyReport, etaLine, nudgeLine, parseReport, planChange, staleLine, workTasks } from './report'
 import { shellWrites } from './shell'
 
@@ -444,10 +446,30 @@ async function flush($: Dollar, pending: EtaPending, isAborted: boolean, row: Lo
 /** A subagent's estimate as a main turn waiting on it combines it: as shown, and before calibration. */
 type Waited = { shown: Spread | null; raw: Spread | null }
 
+/** Which loop it is: the model it runs on, and whether it is a subagent's. */
+type Loop = { model: string | null; isAgent: boolean }
+
+const mainLoop = (l: Live): Loop => ({ model: l.model, isAgent: false })
+const agentLoop = (run: AgentRun): Loop => ({ model: run.model ?? null, isAgent: true })
+
+/** What a loop's finished items spent, for the store. */
+const samplerOf =
+  (detail: Detail, runs: readonly string[], loop: Loop): Sampler =>
+  (kind, since, until) =>
+    itemSample({ kind, since, until, detail, runs, ...loop })
+
+/** A loop at its end with its rounds sampled too, those not sampled before: when it had a countdown, whose forecasts they are for. */
+function withRounds(eta: EtaTurn, detail: Detail, loop: Loop): EtaTurn {
+  if (eta.first === null) return eta
+  const rounds = roundSamples(detail, loop.model, loop.isAgent, eta.sampledUntil)
+  const last = closingAt(detail)
+  return { ...eta, pending: { ...eta.pending, rounds }, ...(last === null ? {} : { sampledUntil: last }) }
+}
+
 /** One loop's countdown worked out again: its finished tasks learned, its estimate made and calibrated, its bar moved on. */
-function refreshed(eta: EtaTurn, detail: Detail, tasks: EtaInput['tasks'], rounds: number, now: number, waitedOn: readonly Waited[] | null): EtaTurn {
+function refreshed(eta: EtaTurn, detail: Detail, loop: Loop, tasks: EtaInput['tasks'], rounds: number, now: number, waitedOn: readonly Waited[] | null): EtaTurn {
   const pace = paceOf(detail, eta.runs)
-  const learned = tasks === null ? eta : learnTasks(eta, tasks, now, pace, history.sizes)
+  const learned = tasks === null ? eta : learnTasks(eta, tasks, now, pace, history.sizes, samplerOf(detail, eta.runs, loop))
   const own = estimate({
     now,
     pace,
@@ -477,7 +499,7 @@ async function refreshEta($: Dollar, now: number) {
     list.map(run =>
       run.eta === undefined || !isRunning(run)
         ? run
-        : { ...run, eta: refreshed(run.eta, detailOf(run), run.tasks.length > 0 ? run.tasks : null, run.steps, now, null) },
+        : { ...run, eta: refreshed(run.eta, detailOf(run), agentLoop(run), run.tasks.length > 0 ? run.tasks : null, run.steps, now, null) },
     ),
   )
   const l = await read($, live)
@@ -491,7 +513,7 @@ async function refreshEta($: Dollar, now: number) {
     if (eta === null) return eta
     // After the turn's own end, only the subagents it waits on are left to estimate.
     if (l === null) return tickEta(eta, { estimate: combine(null, waitedOn.map(w => w.shown)), raw: combine(null, waitedOn.map(w => w.raw)), items: [], source: null }, now)
-    return refreshed(eta, detailOf(l), taskList.length > 0 ? taskList : null, l.steps, now, waitedOn)
+    return refreshed(eta, detailOf(l), mainLoop(l), taskList.length > 0 ? taskList : null, l.steps, now, waitedOn)
   })
 }
 
@@ -500,18 +522,18 @@ async function takeReport($: Dollar, agentId: string | undefined, input: Record<
   const report = parseReport(input)
   if (report === null) return
   const now = await $.clock.now()
-  const take = (eta: EtaTurn, detail: Detail, rounds: number): EtaTurn => {
+  const take = (eta: EtaTurn, detail: Detail, rounds: number, loop: Loop): EtaTurn => {
     const { work, finished } = applyReport(eta.work, report, now)
     const added = 'left' in report ? report.left.flatMap(item => (item.run === undefined ? [] : [commandKey(item.run)])) : []
     const runs = [...new Set([...eta.runs, ...added])]
     const next = withReplan({ ...eta, work, runs, lastReportRound: rounds }, planChange(eta.work, report))
-    return finished === null ? next : learnItem(next, finished, now, paceOf(detail, runs), history.sizes)
+    return finished === null ? next : learnItem(next, finished, now, paceOf(detail, runs), history.sizes, samplerOf(detail, runs, loop))
   }
   if (agentId !== undefined) {
-    await updateAgent($, agentId, now, run => ({ ...run, eta: take(run.eta ?? freshEta(run.startedAt), detailOf(run), run.steps) }))
+    await updateAgent($, agentId, now, run => ({ ...run, eta: take(run.eta ?? freshEta(run.startedAt), detailOf(run), run.steps, agentLoop(run)) }))
   } else {
     const l = await read($, live)
-    await update($, etaTurn, eta => (eta === null || l === null ? eta : take(eta, detailOf(l), l.steps)))
+    await update($, etaTurn, eta => (eta === null || l === null ? eta : take(eta, detailOf(l), l.steps, mainLoop(l))))
   }
   await refreshEta($, now)
 }
@@ -878,6 +900,7 @@ export const register: Register = (on, options) => {
         steps: run.steps + 1,
         tokensIn: run.tokensIn + stepIn,
         tokensOut: run.tokensOut + stepOut,
+        model: usage?.model ?? e.model,
         detail: withStep(detailOf(run), step),
       }))
     }
@@ -1068,10 +1091,18 @@ export const register: Register = (on, options) => {
       const now = await $.clock.now()
       const endedRun = (await read($, agents)).find(run => run.id === e.agentId)
       // An item still listed when the subagent answered was in progress until its closing round: learned with the rest.
-      const ended =
+      const endedDetail = detailOf(endedRun)
+      const learned =
         endedRun?.eta === undefined || e.reason !== 'answer'
           ? endedRun?.eta
-          : learnOpenTop(endedRun.eta, closingAt(detailOf(endedRun)), paceOf(detailOf(endedRun), endedRun.eta.runs), history.sizes)
+          : learnOpenTop(
+              endedRun.eta,
+              closingAt(endedDetail),
+              paceOf(endedDetail, endedRun.eta.runs),
+              history.sizes,
+              samplerOf(endedDetail, endedRun.eta.runs, agentLoop(endedRun)),
+            )
+      const ended = endedRun === undefined || learned === undefined ? undefined : withRounds(learned, endedDetail, agentLoop(endedRun))
       await updateAgent($, e.agentId, now, run => ({
         ...run,
         finishedAt: now,
@@ -1183,7 +1214,12 @@ export const register: Register = (on, options) => {
     if (eta !== null) {
       const row = first === null || verdict === null ? null : logRowOf(first, verdict.tookMs, await $.clock.now())
       // An item still listed when Claude answered was in progress until the closing round: learned with the rest.
-      const ended = l !== null && e.reason === 'answer' && waiting === 0 ? learnOpenTop(eta, closingAt(detailOf(l)), paceOf(detailOf(l), eta.runs), history.sizes) : eta
+      const detail = detailOf(l)
+      const learned =
+        l !== null && e.reason === 'answer' && waiting === 0
+          ? learnOpenTop(eta, closingAt(detail), paceOf(detail, eta.runs), history.sizes, samplerOf(detail, eta.runs, mainLoop(l)))
+          : eta
+      const ended = l === null ? learned : withRounds(learned, detail, mainLoop(l))
       await flush($, ended.pending, e.reason === 'aborted', row)
       // Waiting on subagents, the countdown goes on with theirs; otherwise it is done with.
       await update($, etaTurn, x => (x === null || waiting === 0 ? null : { ...x, pending: emptyPending() }))
