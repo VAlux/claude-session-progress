@@ -11,7 +11,7 @@ const PLUGIN = 'session-progress'
 type Clock = { advance: (ms: number) => Promise<void> }
 
 /** The engine beneath the mod. A `slow …` Bash call answers only when the test releases it, so it takes the clock time the test gives it. */
-function engineBottom(on: On) {
+function engineBottom(on: On, model = 'claude-opus-5-5') {
   const held: (() => void)[] = []
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   on('session.root', () => ({ value: '/repo' }))
@@ -30,7 +30,7 @@ function engineBottom(on: On) {
       answer: '',
       toolUses: [],
       stopReason: 'tool_use' as const,
-      usage: { input_tokens: 10, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, model: 'claude-opus-5-5' },
+      usage: { input_tokens: 10, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, model },
     } as never
   })
   on('tool.call', async ($, e) => {
@@ -56,8 +56,8 @@ async function round($: Engine, index: number, loop: { turnId?: string; agentId?
 const stored = (entries: Record<string, unknown>) => (on: On) => mock.store(on, entries)
 
 /** A turn with two rounds 10 s apart, so its pace is 10 s; the clock stands 10 s into the turn. `store` answers the mod's store. */
-async function pacedTurn($: Engine, on: On, store: (on: On) => void = stored({})) {
-  const { release } = engineBottom(on)
+async function pacedTurn($: Engine, on: On, store: (on: On) => void = stored({}), model?: string) {
+  const { release } = engineBottom(on, model)
   store(on)
   const clock = mock.clock(on, { now: 1_000_000 })
   await $.turn.start({ text: 'build it', turnId: 't1' })
@@ -714,4 +714,83 @@ test("a resumed subagent's earlier rounds are sampled once", async ($, on) => {
   await rounds($, clock, 5, 6, { agentId: 'a1' })
   await $.turn.complete({ ...done('a1-turn-2', 20_000), agentId: 'a1' } as never)
   expect(kept('eta.rounds')).toHaveLength(7)
+})
+
+// An `m` and an `s` are 80 s: at 10 s a round, 8 rounds, which the seeds price at about $0.24.
+
+for (const surface of ['terminal', 'desktop'] as const) {
+  test(`${surface}: the cost counts toward a forecast, with its range`, async ($, on) => {
+    const { clock } = await pacedTurn($, on)
+    await report($, { left: [MS.m, MS.s] })
+    await clock.advance(1_000)
+    const shown = await seen($, surface, true, 120)
+    expect(has(shown, /of ~\$0\.24 \(\$0\.\d\d–0\.\d\d\) · 20 in/)).toBe(true)
+    expect(has(shown, /20 out/), 'the output tokens give way to the forecast').toBe(false)
+  })
+}
+
+test("a narrower band drops the forecast's range, then its tokens", async ($, on) => {
+  const { clock } = await pacedTurn($, on)
+  await report($, { left: [MS.m, MS.s] })
+  await clock.advance(1_000)
+  const medium = await seen($, 'terminal', true, 80)
+  expect(has(medium, /of ~\$0\.24 · 20 in/)).toBe(true)
+  const narrow = await seen($, 'terminal', true, 60)
+  expect(has(narrow, /<\$0\.01\/~\$0\.24/)).toBe(true)
+  expect(has(narrow, /20 in/)).toBe(false)
+})
+
+test('the forecast holds through a long command, and moves with the next round', async ($, on) => {
+  const { clock } = await pacedTurn($, on)
+  await report($, { left: [MS.m, MS.s] })
+  await clock.advance(30_000)
+  const held = await seen($, 'terminal')
+  expect(has(held, /~50s left/)).toBe(true)
+  expect(has(held, /of ~\$0\.24/)).toBe(true)
+  await round($, 2)
+  await clock.advance(1_000)
+  const moved = await seen($, 'terminal')
+  expect(has(moved, /of ~\$/)).toBe(true)
+  expect(has(moved, /of ~\$0\.24/)).toBe(false)
+})
+
+test('a turn with no countdown shows the cost alone', async ($, on) => {
+  const { clock } = await pacedTurn($, on)
+  await clock.advance(50_000)
+  const shown = await seen($, 'terminal', true, 120)
+  expect(has(shown, /20 in · 20 out/)).toBe(true)
+  expect(has(shown, /~\$/)).toBe(false)
+})
+
+test('a model with no price shows no forecast', async ($, on) => {
+  const { clock } = await pacedTurn($, on, undefined, 'some-other-model')
+  await report($, { left: [MS.m, MS.s] })
+  await clock.advance(1_000)
+  const shown = await seen($, 'terminal', true, 120)
+  expect(has(shown, /~1m 20s left/)).toBe(true)
+  expect(has(shown, /\$/)).toBe(false)
+})
+
+test("a subagent's own band shows its own forecast, and none once it has answered", async ($, on) => {
+  const clock = await withSubagent($, on)
+  await report($, { left: [MS.m, MS.s] }, 'a1')
+  await clock.advance(1_000)
+  expect(has(await seen($, 'terminal', true, 120, { agentId: 'a1' }), /of ~\$0\.24/)).toBe(true)
+  await $.turn.complete({ ...done('a1-turn', 20_000), agentId: 'a1' } as never)
+  await clock.advance(1_000)
+  expect(has(await seen($, 'terminal', true, 120, { agentId: 'a1' }), /~\$/)).toBe(false)
+})
+
+test('a main turn waiting on a subagent forecasts both together, and nothing while the subagent has none', async ($, on) => {
+  const clock = await withSubagent($, on)
+  await round($, 0)
+  await clock.advance(10_000)
+  await round($, 1)
+  await report($, { left: [MS.s] })
+  await clock.advance(1_000)
+  expect(has(await seen($, 'terminal', true, 120), /~\$/)).toBe(false)
+  await report($, { left: [MS.m, MS.s] }, 'a1')
+  await clock.advance(1_000)
+  // The subagent's 8 rounds and the main turn's own 3 (an `s` and the answer), which time would not add up.
+  expect(has(await seen($, 'terminal', true, 120), /of ~\$0\.32/)).toBe(true)
 })

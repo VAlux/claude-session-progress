@@ -50,6 +50,8 @@ import {
   tokens,
   TRACK_CSS,
   usd,
+  usdAbout,
+  usdRange,
   type LabelNote,
   type Palette,
 } from './frames'
@@ -76,7 +78,7 @@ import {
   type Sampler,
 } from './eta'
 import { calibrated } from './calibrate'
-import { costLeft, forecastKey, priorOf, sumLeft, withForecast } from './cost'
+import { costLeft, forecastKey, priorOf, sumLeft, totalCost, withForecast } from './cost'
 import { flushHistory, loadHistory, logRowOf, seeded, type History, type LogRow, type Store } from './history'
 import { itemSample, roundSamples } from './samples'
 import { PROGRESS_SPEC, PROGRESS_TOOL, applyReport, etaLine, nudgeLine, parseReport, planChange, staleLine, workTasks } from './report'
@@ -795,6 +797,7 @@ function liveStats(
   detail: Detail,
   tier: Tier,
   showSteps: boolean,
+  forecast: Dollars | null,
 ): LiveStats {
   const subagents = run.subagents ?? 0
   const work = [
@@ -804,11 +807,26 @@ function liveStats(
     changedFiles(detail) && filesStat(detail),
     detail.reads.length > 0 && stat('reads', detail.reads.length, 'read'),
   ].filter((s): s is Stat => s !== false)
-  return { work, cost: run.tokensOut > 0 ? costStat(run.tokensIn, run.tokensOut, run.cost ?? 0, tier) : null, alert: run.errors > 0 ? stat('errors', run.errors, 'failed', 'error') : null }
+  return { work, cost: run.tokensOut > 0 ? costStat(run.tokensIn, run.tokensOut, run.cost ?? 0, tier, forecast) : null, alert: run.errors > 0 ? stat('errors', run.errors, 'failed', 'error') : null }
 }
 
-/** Tokens and their cost, dollars first: the output tokens drop at medium width, and narrow keeps the dollars alone. */
-function costStat(tokensIn: number, tokensOut: number, cost: number, tier: Tier): Stat {
+/** The smallest total worth forecasting: less reads as under a cent. */
+const FORECAST_MIN_USD = 0.005
+
+/** What a running loop is forecast to cost in all, while its countdown shows. */
+const forecastOf = (eta: EtaTurn | null | undefined, spentUsd: number): Dollars | null =>
+  !config.eta || eta?.last == null || eta.cost == null ? null : totalCost(spentUsd, eta.cost.left)
+
+/**
+ * Tokens and their cost, dollars first, then the total they are forecast to reach: the forecast's range drops at medium width, and narrow
+ * keeps the dollars alone. With no forecast the output tokens have the room, and drop at medium width.
+ */
+function costStat(tokensIn: number, tokensOut: number, cost: number, tier: Tier, forecast: Dollars | null): Stat {
+  if (cost > 0 && forecast !== null && forecast.usd >= FORECAST_MIN_USD) {
+    const about = `~${usdAbout(forecast.usd)}`
+    if (tier === 'narrow') return { ...stat('tokens', `${usd(cost)}/${about}`, ''), isStrong: true }
+    return { ...stat('tokens', usd(cost), `of ${about}${tier === 'full' ? usdRange(forecast) : ''} · ${tokens(tokensIn)} in`), isStrong: true }
+  }
   const tokenText = tier === 'full' ? `${tokens(tokensIn)} in · ${tokens(tokensOut)} out` : `${tokens(tokensIn)} in`
   if (cost <= 0) return stat('tokens', null, tokenText)
   return { ...stat('tokens', usd(cost), tier === 'narrow' ? '' : `· ${tokenText}`), isStrong: true }
@@ -1706,7 +1724,7 @@ export const register: Register = (on, options) => {
         sceneOf($, e.requestId, isDone ? { isMoving: false } : { isMoving: true, agentFrame: frame })
       }
       const detail = detailOf(run)
-      const counts = liveStats(run, detail, tier, run.steps > 0)
+      const counts = liveStats(run, detail, tier, run.steps > 0, isDone ? null : forecastOf(runEta, run.cost ?? 0))
       const statRows = statsRows('stats', counts, tier)
       const src: DetailSource = {
         detail,
@@ -1852,7 +1870,7 @@ export const register: Register = (on, options) => {
         wait !== null ? `Waiting for ${plural(wait.pending, 'subagent')}` : (named ?? l.running[l.running.length - 1]?.label ?? l.lastActivity ?? 'Thinking')
       const done = list.filter(task => task.status === 'completed').length
       const detail = detailOf(l)
-      const counts = liveStats(l, detail, tier, true)
+      const counts = liveStats(l, detail, tier, true, forecastOf(eta, l.cost ?? 0))
       const statRows = statsRows('stats', counts, tier)
       const src: DetailSource = {
         detail,
