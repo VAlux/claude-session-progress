@@ -23,6 +23,8 @@ import {
 import {
   ACCENT,
   accuracyLine,
+  costAccuracy,
+  FORECAST_MIN_USD,
   DONE,
   FAIL,
   WARN,
@@ -810,9 +812,6 @@ function liveStats(
   return { work, cost: run.tokensOut > 0 ? costStat(run.tokensIn, run.tokensOut, run.cost ?? 0, tier, forecast) : null, alert: run.errors > 0 ? stat('errors', run.errors, 'failed', 'error') : null }
 }
 
-/** The smallest total worth forecasting: less reads as under a cent. */
-const FORECAST_MIN_USD = 0.005
-
 /** What a running loop is forecast to cost in all, while its countdown shows. */
 const forecastOf = (eta: EtaTurn | null | undefined, spentUsd: number): Dollars | null =>
   !config.eta || eta?.last == null || eta.cost == null ? null : totalCost(spentUsd, eta.cost.left)
@@ -1207,6 +1206,7 @@ export const register: Register = (on, options) => {
             source: first.source,
             ...(first.items === undefined ? {} : { items: first.items }),
             ...(eta?.replanned === undefined ? {} : { replanned: eta.replanned }),
+            ...(eta?.firstCost === undefined || l === null ? {} : { cost: { ...eta.firstCost, tookUsd: l.cost ?? 0, agentsUsd: l.agentCost ?? 0 } }),
           }
     if (l !== null) {
       const usage = e.usage
@@ -1263,7 +1263,7 @@ export const register: Register = (on, options) => {
       }
     }
     if (eta !== null) {
-      const row = first === null || verdict === null ? null : logRowOf(first, verdict.tookMs, await $.clock.now())
+      const row = first === null || verdict === null ? null : logRowOf(first, verdict.tookMs, await $.clock.now(), verdict.cost)
       // An item still listed when Claude answered was in progress until the closing round: learned with the rest.
       const detail = detailOf(l)
       const learned =
@@ -1980,6 +1980,8 @@ export const register: Register = (on, options) => {
     const detail = detailOf(sum)
     const cost = sum.cost ?? 0
     const usageText = `${tokens(sum.tokensIn)} in (${cachePct}% cached) · ${tokens(sum.tokensOut)} out${sum.model ? ` · ${sum.model}` : ''}`
+    const costEstimate = costAccuracy(sum.eta)
+    const costText = costEstimate === '' ? usageText : `${costEstimate} · ${usageText}`
     // The ledger's counts, row by row; a row with nothing to say is left out, never shown as zero.
     const counts: Record<'failed' | 'changed' | 'work' | 'cost', Stat[]> = {
       failed: sum.errors > 0 ? [stat('errors', sum.errors, unitOf(sum.errors, 'call'), 'error')] : [],
@@ -1991,7 +1993,7 @@ export const register: Register = (on, options) => {
         detail.reads.length > 0 && stat('reads', detail.reads.length, 'read'),
         sum.tasksTotal > 0 && stat('tasks', `${sum.tasksDone}/${sum.tasksTotal}`, unitOf(sum.tasksTotal, 'task')),
       ].filter((s): s is Stat => s !== false),
-      cost: [cost > 0 ? { ...stat('tokens', usd(cost), `· ${usageText}`), isStrong: true } : stat('tokens', null, usageText)],
+      cost: [cost > 0 ? { ...stat('tokens', usd(cost), `· ${costText}`), isStrong: true } : stat('tokens', null, usageText)],
     }
     const src: DetailSource = {
       detail,

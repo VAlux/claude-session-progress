@@ -210,3 +210,10 @@ test('a store from before rounds were kept loads with none, and unreadable ones 
   expect((await loadHistory(memoryStore({ 'eta.version': 1 }).store, '/repo')).rounds).toEqual([])
   expect((await loadHistory(memoryStore({ 'eta.version': 1, 'eta.rounds': [{ out: 'x' }, 7] }).store, '/repo')).rounds).toEqual([])
 })
+
+test("a log row keeps the turn's first cost forecast against what it cost, when it had one", () => {
+  const first = { atMs: 10_000, ms: 80_000, lowMs: 66_000, highMs: 108_000, source: 'progress' as const }
+  const cost = { usd: 0.7, lowUsd: 0.55, highUsd: 0.95, tookUsd: 0.74, agentsUsd: 0.1 }
+  expect(readLog(appendLog([], logRowOf(first, 65_000, 1, cost)))[0]!.cost).toEqual(cost)
+  expect('cost' in logRowOf(first, 65_000, 1)).toBe(false)
+})

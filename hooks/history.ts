@@ -1,6 +1,6 @@
 // The countdown's memory across sessions: how long each size of item and each command took, in the mod's own store.
 
-import type { EtaPending, EtaTurn, RoundSample, SampleKind, Spread } from '../types'
+import type { CostVerdict, EtaPending, EtaTurn, RoundSample, SampleKind, Spread } from '../types'
 import { NO_CALIBRATION, calibrationOf, type Calibration } from './calibrate'
 import { SEEDS, type Sizes } from './eta'
 
@@ -11,8 +11,21 @@ const VERSION = 1
 export type Bounds = { sizes: number; runs: number; commands: number; projects: number; log: number; rounds: number; items: number }
 export const BOUNDS: Bounds = { sizes: 50, runs: 10, commands: 100, projects: 50, log: 200, rounds: 200, items: 500 }
 
-/** One turn's first estimate against what followed; `raw` is that estimate before calibration, absent on rows from before it. `plan` only on rows from when plan files were read. */
-export type LogRow = { at: number; firstAtMs: number; estimatedMs: number; lowMs: number; highMs: number; tookMs: number; source: 'progress' | 'tasks' | 'plan'; raw?: Spread }
+/**
+ * One turn's first estimate against what followed; `raw` is that estimate before calibration, absent on rows from before it, and `cost` the
+ * same for what it cost, absent with no forecast and on rows from before it. `plan` only on rows from when plan files were read.
+ */
+export type LogRow = {
+  at: number
+  firstAtMs: number
+  estimatedMs: number
+  lowMs: number
+  highMs: number
+  tookMs: number
+  source: 'progress' | 'tasks' | 'plan'
+  raw?: Spread
+  cost?: CostVerdict
+}
 
 /** What the estimator reads: every kind's samples, this project's command runs, the correction past turns call for, and past rounds' tokens. */
 export type History = { sizes: Sizes; commands: Record<string, number[]>; calibration: Calibration; rounds: RoundSample[] }
@@ -118,8 +131,8 @@ export function mergeRounds(stored: unknown, added: readonly RoundSample[], max 
   return [...all.filter(r => !r.isAgent).slice(-max), ...all.filter(r => r.isAgent).slice(-max)]
 }
 
-/** A turn's log row: its first estimate, as shown and before calibration, against the time it took from there. */
-export function logRowOf(first: NonNullable<EtaTurn['first']>, tookMs: number, at: number): LogRow {
+/** A turn's log row: its first estimate, as shown and before calibration, against the time it took from there, and the same for its cost. */
+export function logRowOf(first: NonNullable<EtaTurn['first']>, tookMs: number, at: number, cost?: CostVerdict): LogRow {
   return {
     at,
     firstAtMs: first.atMs,
@@ -129,6 +142,7 @@ export function logRowOf(first: NonNullable<EtaTurn['first']>, tookMs: number, a
     tookMs,
     source: first.source,
     ...(first.raw === undefined ? {} : { raw: first.raw }),
+    ...(cost === undefined ? {} : { cost }),
   }
 }
 

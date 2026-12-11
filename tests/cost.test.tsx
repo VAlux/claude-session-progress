@@ -3,7 +3,7 @@ import { expect, test } from 'claude-code/testing'
 import { TOKEN_SEEDS, costLeft, costOfRounds, forecastKey, priorOf, roundsLeft, sumLeft, tokenPace, totalCost, withForecast } from '../hooks/cost'
 import { emptyDetail } from '../hooks/details'
 import { freshEta } from '../hooks/eta'
-import { stepCost, usd, usdAbout, usdRange } from '../hooks/frames'
+import { costAccuracy, stepCost, usd, usdAbout, usdRange } from '../hooks/frames'
 import type { Dollars, EtaTurn, Spread, StepRecord } from '../types'
 
 test('a step costs its tokens at the model\'s list prices', () => {
@@ -152,4 +152,20 @@ test('the key changes with a round, an item, a task, or a waited-on round, and n
   expect(forecastKey(x, null, 3, [{ id: 'a1', steps: 2 }])).not.toBe(forecastKey(x, null, 3, [{ id: 'a1', steps: 1 }]))
   const task = { id: '1', subject: 'a', status: 'pending' as const }
   expect(forecastKey(x, [{ ...task, status: 'completed' }], 3, [])).not.toBe(forecastKey(x, [task], 3, []))
+})
+
+test('the summary says what the cost was estimated at, and what a re-plan made of it', () => {
+  const cost = { usd: 0.7, lowUsd: 0.55, highUsd: 0.95, tookUsd: 0.74, agentsUsd: 0 }
+  const verdict = { atMs: 0, estimatedMs: 1, lowMs: 1, highMs: 1, tookMs: 1 }
+  const replanned = { ms: 1, lowMs: 1, highMs: 1, atMs: 1, count: 1, added: 1, dropped: 0 }
+  expect(costAccuracy(undefined)).toBe('')
+  expect(costAccuracy(verdict), 'a summary kept from before costs were forecast').toBe('')
+  expect(costAccuracy({ ...verdict, cost })).toBe('estimated ~$0.70 ($0.55–0.95)')
+  expect(costAccuracy({ ...verdict, cost, replanned: { ...replanned, costUsd: 1.1 } })).toBe('estimated ~$0.70 → ~$1.10 after re-plan')
+  expect(costAccuracy({ ...verdict, cost, replanned })).toBe('estimated ~$0.70 ($0.55–0.95)')
+})
+
+test('a total under half a cent is no estimate to show', () => {
+  const cost = { usd: 0.004, lowUsd: 0.002, highUsd: 0.006, tookUsd: 0.01, agentsUsd: 0 }
+  expect(costAccuracy({ atMs: 0, estimatedMs: 1, lowMs: 1, highMs: 1, tookMs: 1, cost })).toBe('')
 })

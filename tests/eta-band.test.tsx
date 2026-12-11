@@ -794,3 +794,54 @@ test('a main turn waiting on a subagent forecasts both together, and nothing whi
   // The subagent's 8 rounds and the main turn's own 3 (an `s` and the answer), which time would not add up.
   expect(has(await seen($, 'terminal', true, 120), /of ~\$0\.32/)).toBe(true)
 })
+
+test("the summary compares the turn's cost as first estimated with what it cost, and the log keeps both", async ($, on) => {
+  const { store, lastRow } = loggingStore({})
+  const { clock } = await pacedTurn($, on, store)
+  await report($, { left: [MS.m, MS.s] })
+  await clock.advance(60_000)
+  await $.turn.complete(done('t1', 75_000))
+  await clock.advance(2_000)
+  expect(has(await seen($, 'terminal', false, 120), /estimated ~\$0\.24 \(\$0\.\d\d–0\.\d\d\) · 20 in/)).toBe(true)
+  const cost = lastRow()!.cost!
+  expect(cost.lowUsd < cost.usd && cost.usd < cost.highUsd).toBe(true)
+  expect(Math.round(cost.tookUsd * 1e6)).toBe(480) // two rounds of 10 in and 10 out
+  expect(cost.agentsUsd).toBe(0)
+})
+
+test("after a re-plan the summary's cost says what it came to", async ($, on) => {
+  const { clock } = await pacedTurn($, on)
+  await report($, { left: [MS.m, MS.s] })
+  await clock.advance(30_000)
+  await report($, { left: [MS.m, MS.s, MS.l] })
+  await clock.advance(30_000)
+  await $.turn.complete(done('t1', 75_000))
+  await clock.advance(2_000)
+  expect(has(await seen($, 'terminal', false, 120), /estimated ~\$0\.24 → ~\$\d\.\d\d after re-plan/)).toBe(true)
+})
+
+test("the log keeps apart what a turn's subagents cost", async ($, on) => {
+  const { store, lastRow } = loggingStore({})
+  const clock = await withSubagent($, on, store) // the subagent's two rounds
+  await $.turn.complete({ ...done('a1-turn', 10_000), agentId: 'a1' } as never)
+  await round($, 0)
+  await clock.advance(10_000)
+  await round($, 1)
+  await report($, { left: [MS.s] })
+  await round($, 2)
+  await $.turn.complete(done('t1', 20_000))
+  const cost = lastRow()!.cost!
+  expect(Math.round(cost.tookUsd * 1e6)).toBe(1_200)
+  expect(Math.round(cost.agentsUsd * 1e6)).toBe(480)
+})
+
+test('an interrupted turn compares no cost', async ($, on) => {
+  const { store, lastRow } = loggingStore({})
+  const { clock } = await pacedTurn($, on, store)
+  await report($, { left: [MS.m, MS.s] })
+  await clock.advance(60_000)
+  await $.turn.complete(aborted('t1', 75_000))
+  await clock.advance(2_000)
+  expect(has(await seen($, 'terminal', false, 120), /estimated/)).toBe(false)
+  expect(lastRow()).toBe(undefined)
+})

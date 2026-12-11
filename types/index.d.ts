@@ -50,6 +50,9 @@ export type Work = { items: WorkItem[]; finished: string[]; topSince: number }
 /** How a report or a task list changed the plan, beyond finishing items: how many it added, and how many it dropped unfinished. */
 export type PlanChange = { added: number; dropped: number }
 
+/** The first forecast of what a turn costs in all, against what it cost, and how much of that its subagents spent, in USD. */
+export type CostVerdict = Dollars & { tookUsd: number; agentsUsd: number }
+
 /** A turn's first estimate against what followed, as its summary shows it. */
 export type SummaryEta = {
   atMs: number
@@ -60,6 +63,8 @@ export type SummaryEta = {
   source?: 'progress' | 'tasks' | 'plan'
   items?: number
   replanned?: Replanned
+  /** The same for its cost. Absent with no forecast, and on a summary kept from before it existed. */
+  cost?: CostVerdict
 }
 
 /** The plan changes taken after the first estimate: how many, the items they added and dropped in all, and the estimate the last one led to, `atMs` into the loop. */

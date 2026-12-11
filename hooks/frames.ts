@@ -283,6 +283,15 @@ export function accuracyLine(eta: SummaryEta): string {
   return `${head}${what} · ${took} · ${replanned} → ${etaValue(re.ms)} left at ${duration(re.atMs)}`
 }
 
+/** What a turn's cost was first estimated at: its range, or after a re-plan the total that led to. Nothing for a turn with no forecast. */
+export function costAccuracy(eta: SummaryEta | undefined): string {
+  const cost = eta?.cost
+  if (cost === undefined || cost.usd < FORECAST_MIN_USD) return ''
+  const replanned = eta?.replanned?.costUsd
+  const then = replanned === undefined ? usdRange(cost) : ` → ~${usdAbout(replanned)} after re-plan`
+  return `estimated ~${usdAbout(cost.usd)}${then}`
+}
+
 /** The text with its first letter in capitals. */
 export const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
@@ -336,6 +345,9 @@ export function usd(n: number): string {
   if (n < 0.005) return '<$0.01'
   return `$${n < 10 ? n.toFixed(2) : n.toFixed(1)}`
 }
+
+/** The smallest total worth forecasting: a smaller one reads as no cost at all. */
+export const FORECAST_MIN_USD = 0.005
 
 /** Dollars as a forecast reads: two figures, with cents under ten dollars, so it does not jitter. */
 export function usdAbout(n: number): string {
