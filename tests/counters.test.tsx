@@ -201,6 +201,21 @@ test('the summary is a ledger: one labelled row per topic, failures first, each 
   await ui.unmount()
 })
 
+for (const surface of ['terminal', 'desktop'] as const) {
+  test(`${surface}: the summary's failed row is drawn like the others, not as if the whole turn had failed`, async ($, on) => {
+    await busyTurn($, on)
+    await $.turn.complete({ turnId: 't1', durationMs: 30_000, answer: 'ok', isAborted: false, reason: 'answer' })
+    const ui = await mount($, surface, false)
+    const label = (await ui.findAll({ type: 'Text' })).find(t => t.text.trim() === 'failed')
+    expect(label, 'the label is drawn').toBeDefined()
+    expect(label?.props.color).toBe(undefined)
+    expect(label?.props.dimColor).toBe(true)
+    expect((await partsOf(ui, 'errors')).every(p => p.props.color === undefined)).toBe(true)
+    expect((await partOf(ui, 'errors', '1'))?.props.dimColor ?? false, 'the number at full strength, as in the other rows').toBe(false)
+    await ui.unmount()
+  })
+}
+
 test('a summary with nothing failed draws no failed row', async ($, on) => {
   await busyTurn($, on, false)
   await $.turn.complete({ turnId: 't1', durationMs: 30_000, answer: 'ok', isAborted: false, reason: 'answer' })

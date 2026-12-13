@@ -2056,7 +2056,8 @@ export const register: Register = (on, options) => {
     const costText = costEstimate === '' ? usageText : `${costEstimate} · ${usageText}`
     // The ledger's counts, row by row; a row with nothing to say is left out, never shown as zero.
     const counts: Record<'failed' | 'changed' | 'work' | 'cost', Stat[]> = {
-      failed: sum.errors > 0 ? [stat('errors', sum.errors, unitOf(sum.errors, 'call'), 'error')] : [],
+      // Drawn like the other rows: in red it read as if the whole turn had failed.
+      failed: sum.errors > 0 ? [stat('errors', sum.errors, unitOf(sum.errors, 'call'))] : [],
       changed: sum.files > 0 || changedFiles(detail) ? [filesStat(detail, sum.files)] : [],
       work: [
         stat('tools', sum.toolCalls, unitOf(sum.toolCalls, 'call')),
@@ -2120,11 +2121,11 @@ export const register: Register = (on, options) => {
         <Box key={`ledger-${name}`} flexDirection="row" alignItems="flex-start" width={marks.rowWidth}>
           <Box flexShrink={0} minWidth={LEDGER_LABEL}>
             {icon === null ? (
-              <Text key={`ledger-${name}-label`} color={name === 'failed' ? 'error' : undefined} dimColor={name !== 'failed'}>
+              <Text key={`ledger-${name}-label`} dimColor>
                 {name.padEnd(LEDGER_LABEL)}
               </Text>
             ) : (
-              <Text key={`ledger-${name}-label`} size="footnote" color={name === 'failed' ? 'error' : undefined} dimColor={name !== 'failed'}>
+              <Text key={`ledger-${name}-label`} size="footnote" dimColor>
                 {name}
               </Text>
             )}
