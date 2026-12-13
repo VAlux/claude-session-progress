@@ -11,6 +11,9 @@ const PLUGIN = 'session-progress'
 type Clock = { advance: (ms: number) => Promise<void> }
 
 /** The engine beneath the mod. A `slow …` Bash call, or a round of the `slow` model, answers only when the test releases it, so it takes the clock time the test gives it. */
+/** Frames the frame loop painted, by Raster key. */
+const blits: Record<string, number> = {}
+
 function engineBottom(on: On, usage: () => Record<string, unknown> | null = () => ({})) {
   const held: (() => void)[] = []
   on('session.start', ($, e) => ({ cwd: e.cwd }))
@@ -18,7 +21,11 @@ function engineBottom(on: On, usage: () => Record<string, unknown> | null = () =
   on('tool.register', ($, e) => ({ value: { tool: `mcp__${PLUGIN}__${e.name}` } }))
   on('turn.start', ($, e) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }))
-  on('ui.blit', () => ({ value: {} }))
+  on('ui.blit', ($, e) => {
+    const key = String((e as { key?: unknown }).key)
+    blits[key] = (blits[key] ?? 0) + 1
+    return { value: {} }
+  })
   on('ui.render', ($, e) => {
     const { Text } = $.ui.resolve(e)
     return <Text>engine-band</Text>
@@ -118,15 +125,17 @@ const mountBand = ($: Engine, surface: Surface, isWorking: boolean, columns: num
     props: { hasSurvey: false, isCollapsed: false, isWorking, maxRows: 30, bodyColumns: columns, scroll: { offset: 0, bodyRows: 30 }, view },
   })
 
-/** Everything a band shows: its elements' text, the terminal's bars read back, the desktop's bar described; and the colours of a `↑`. */
+/** Everything a band shows: its elements' text, the terminal's bars (not its spinner) read back, the desktop's bar described; and the colours of a `↑`. */
 async function seen($: Engine, surface: Surface, isWorking = true, columns = 80, view: { agentId?: string } = {}) {
   const ui = await mountBand($, surface, isWorking, columns, view)
   const texts = (await ui.findAll({})).map(el => el.text)
-  const bars = (await ui.findAll({ type: 'Raster' })).map(bar => rasterText(String(bar.props.cells)))
+  // The bars alone: the spinner is a Raster of a few cells too.
+  const bars = (await ui.findAll({ type: 'Raster' })).filter(el => !/spin$/.test(el.key ?? '')).map(bar => rasterText(String(bar.props.cells)))
+  const breaths = (await ui.findAll({ type: 'Raster' })).filter(el => /breath$/.test(el.key ?? '')).map(el => el.key)
   const svgs = (await ui.findAll({ type: 'Svg' })).map(svg => String(svg.props.alt))
   const colors = (await ui.findAll({ type: 'Text', text: /↑/ })).map(el => String(el.props.color))
   await ui.unmount()
-  return { all: [...texts, ...bars, ...svgs], bars, colors }
+  return { all: [...texts, ...bars, ...svgs], bars, breaths, colors }
 }
 const has = (shown: { all: string[] }, re: RegExp) => shown.all.some(t => re.test(t))
 
@@ -400,7 +409,8 @@ test("the band lists Claude's items with an estimate on each, and names the one 
   await report($, { left: [MS.m, MS.s] })
   await clock.advance(1_000)
   const before = await seen($, 'terminal')
-  expect(has(before, /◐ fix the parser/)).toBe(true)
+  expect(has(before, /^ fix the parser$/)).toBe(true)
+  expect(before.breaths, 'its mark breathes').toEqual(['breath'])
   expect(has(before, /○ update the tests/)).toBe(true)
   expect(has(before, /~50s/)).toBe(true)
   expect(has(before, /~20s/)).toBe(true)
@@ -413,6 +423,24 @@ test("the band lists Claude's items with an estimate on each, and names the one 
   expect(has(after, /✓ fix the parser/)).toBe(true)
   expect(has(after, /Update the tests/)).toBe(true)
   expect(has(after, /1\/2 items/)).toBe(true)
+})
+
+test('the mark of the item in progress breathes between redraws, and stops when no item is', async ($, on) => {
+  const { clock } = await pacedTurn($, on)
+  await report($, { left: [MS.m, MS.s] })
+  await clock.advance(1_000)
+  const painted = async () => {
+    const ui = await mountBand($, 'terminal', true, 80, {})
+    for (const key of Object.keys(blits)) delete blits[key]
+    for (let i = 0; i < 14; i++) await clock.advance(70)
+    const taken = blits.breath ?? 0
+    await ui.unmount()
+    return taken
+  }
+  expect(await painted()).toBeGreaterThan(7)
+  await report($, { done: 2 })
+  await clock.advance(1_000)
+  expect(await painted(), 'every item done').toBe(0)
 })
 
 test("an item's estimate sits in a box that cannot shrink, so the estimate never wraps", async ($, on) => {
@@ -431,7 +459,8 @@ test('stepRows: never lists no items, and the headline still names the one in pr
   await report($, { left: [MS.m, MS.s] })
   await clock.advance(1_000)
   const shown = await seen($, 'terminal')
-  expect(has(shown, /◐ fix the parser/)).toBe(false)
+  expect(has(shown, /fix the parser/)).toBe(false)
+  expect(shown.breaths).toEqual([])
   expect(has(shown, /Fix the parser/)).toBe(true)
 })
 
@@ -481,7 +510,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await clock.advance(1_000)
     const shown = await seen($, surface, true, 80, { agentId: 'a1' })
     expect(has(shown, /~1m 20s left/)).toBe(true)
-    if (surface === 'terminal') expect(has(shown, /◐ fix the parser/)).toBe(true)
+    if (surface === 'terminal') expect(has(shown, /^ fix the parser$/) && shown.breaths.includes('agent-breath'), 'its row, its mark breathing').toBe(true)
     else expect(has(shown, /^fix the parser$/) && has(shown, /^In progress$/), 'its row, with the in-progress icon').toBe(true)
     expect(has(shown, /0\/2 items/)).toBe(true)
   })

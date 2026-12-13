@@ -46,6 +46,8 @@ import {
   glyphCells,
   plural,
   shortToolName,
+  breathCells,
+  COMET_CELLS,
   spinnerCells,
   spinnerSvg,
   stepCost,
@@ -137,6 +139,9 @@ const LEDGER_LABEL = 9
 // A subagent's band draws its own Raster keys, so the main bar's frame loop never paints into it.
 const AGENT_SPINNER_KEY = 'agent-spin'
 const AGENT_BAR_KEY = 'agent-bar'
+// The breathing mark of the step in progress, in the main band and in a subagent's.
+const BREATH_KEY = 'breath'
+const AGENT_BREATH_KEY = 'agent-breath'
 const MAX_AGENTS = 30
 // Spare columns after the bar's label: a row that fills the band exactly wraps on some terminals.
 const BAR_SLACK = 2
@@ -171,6 +176,8 @@ type Marks = {
   rowWidth: number | string
   spinner(key: string, palette: Palette, t: number): JSX.Element
   mark(key: string, glyph: string, palette: Palette): JSX.Element
+  /** The step in progress's mark: a dot the frame loop breathes. */
+  breath(key: string, palette: Palette, t: number): JSX.Element
   bar(key: string, columns: number, progress: number | null, t: number, palette: Palette, look: BarLook): JSX.Element
   /** The desktop's icon before a row's text, `size` px square; null on the terminal, which keeps its glyphs. */
   icon: ((key: string, name: IconName, color: Color | undefined, size?: number) => JSX.Element) | null
@@ -181,8 +188,9 @@ function terminalMarks({ Raster }: Elements['terminal'], width: number): Marks {
   return {
     rowWidth: width,
     icon: null,
-    spinner: (key, palette, t) => <Raster key={key} columns={1} rows={1} cells={spinnerCells(t, palette)} />,
+    spinner: (key, palette, t) => <Raster key={key} columns={COMET_CELLS} rows={1} cells={spinnerCells(t, palette)} />,
     mark: (key, glyph, palette) => <Raster key={key} columns={1} rows={1} cells={glyphCells(glyph, palette.base)} />,
+    breath: (key, palette, t) => <Raster key={key} columns={1} rows={1} cells={breathCells(t, palette)} />,
     bar: (key, columns, progress, t, palette, { jump, ...look }) => (
       <Raster
         key={key}
@@ -209,7 +217,8 @@ function desktopMarks({ Box, Text, Svg }: Elements['desktop']): Marks {
   return {
     rowWidth: '100%',
     icon,
-    spinner: (key, palette) => <Svg key={key} source={spinnerSvg(palette)} alt="Working" width={ICON_PX} height={ICON_PX} isInteractive />,
+    spinner: (key, palette) => <Svg key={key} source={spinnerSvg(palette)} alt="Working" width={Math.round((ICON_PX * 5) / 3)} height={ICON_PX} isInteractive />,
+    breath: (key, palette) => <Svg key={key} source={iconSvg('active', hex(palette.base))} alt={ICON_ALTS.active} width={ICON_PX} height={ICON_PX} />,
     mark: (key, glyph, palette) => {
       const name = GLYPH_ICONS[glyph]
       return name === undefined ? (
@@ -289,6 +298,8 @@ const scene = {
   spins: false,
   // A subagent's band in its transcript: its frames, painted instead of the main band's, `t` (Date.now()) in.
   agentFrame: null as ((t: number) => Frame[]) | null,
+  // The Raster key of the step in progress's breathing mark in the band drawn last, or null when it lists none.
+  breathKey: null as string | null,
 }
 
 /** One Raster's cells the frame loop paints. */
@@ -693,6 +704,7 @@ function paint($: Dollar) {
   if (scene.requestId === null) return
   // A subagent's band in view: the main bar's finish eases on above, out of sight.
   const frames = scene.agentFrame !== null ? scene.agentFrame(t) : mainFrames(t)
+  if (scene.breathKey !== null && scene.isMoving && !scene.isFinishing) frames.push({ key: scene.breathKey, cells: breathCells(t, ACCENT) })
   for (const frame of frames) $.ui.blit({ requestId: scene.requestId, key: frame.key, cells: frame.cells }).catch(skipFrame)
 }
 
@@ -724,6 +736,8 @@ function sceneOf($: Dollar, requestId: string | null, look: { isMoving: boolean;
   scene.isMoving = look.isMoving
   scene.spins = look.spins ?? false
   scene.agentFrame = look.agentFrame ?? null
+  // The band's step rows, drawn after this, name it again if they breathe.
+  scene.breathKey = null
   if (look.isMoving) startFrames($)
   else if (!scene.isFinishing) stopFrames()
 }
@@ -1457,8 +1471,11 @@ export const register: Register = (on, options) => {
         </Box>
       )
 
-    /** Up to `room` rows of a step list, keeping the active step in view, then a `+N more` row; a row with a trail (its estimate) ends with it. */
-    const stepRowsOf = (list: readonly Task[], room: number, trails: Readonly<Record<string, string>> = {}) => {
+    /**
+     * Up to `room` rows of a step list, keeping the active step in view, then a `+N more` row; a row with a trail (its estimate) ends
+     * with it. On the terminal the active step's mark breathes: `breath` names its Raster key and the band's time.
+     */
+    const stepRowsOf = (list: readonly Task[], room: number, trails: Readonly<Record<string, string>>, breath: { key: string; t: number }) => {
       const out: JSX.Element[] = []
       if (list.length === 0 || room <= 0) return out
       // Keep the active task in view: start from just before the first unfinished one.
@@ -1505,10 +1522,19 @@ export const register: Register = (on, options) => {
       for (const task of visible) {
         const isDone = task.status === 'completed'
         const isActive = task.status === 'in_progress'
-        const row = (
-          <Text key={`task-${task.id}`} wrap="truncate-end" dimColor={!isActive} strikethrough={false}>
-            <Text color={isDone ? 'success' : isActive ? 'claude' : 'inactive'}>{isDone ? '  ✓ ' : isActive ? '  ◐ ' : '  ○ '}</Text>
-            {isActive ? <Text bold>{task.subject}</Text> : task.subject}
+        if (isActive) scene.breathKey = breath.key
+        const row = isActive ? (
+          <Box key={`task-${task.id}`} flexDirection="row">
+            <Text>{'  '}</Text>
+            {marks.breath(breath.key, ACCENT, breath.t)}
+            <Text bold wrap="truncate-end">
+              {` ${task.subject}`}
+            </Text>
+          </Box>
+        ) : (
+          <Text key={`task-${task.id}`} wrap="truncate-end" dimColor strikethrough={false}>
+            <Text color={isDone ? 'success' : 'inactive'}>{isDone ? '  ✓ ' : '  ○ '}</Text>
+            {task.subject}
           </Text>
         )
         const trail = trails[task.id]
@@ -1833,7 +1859,7 @@ export const register: Register = (on, options) => {
         rows.push(runningRow(run.lastActivity))
       }
       // Claude Code draws no list for a subagent, so its band lists it unless step rows are off.
-      if (stepRows !== 'never') rows.push(...stepRowsOf(list, Math.max(0, Math.min(MAX_TASK_ROWS, maxRows - rows.length - 1)), usesWork ? trailsOf(runEta?.items) : {}))
+      if (stepRows !== 'never') rows.push(...stepRowsOf(list, Math.max(0, Math.min(MAX_TASK_ROWS, maxRows - rows.length - 1)), usesWork ? trailsOf(runEta?.items) : {}, { key: AGENT_BREATH_KEY, t }))
 
       return (
         <Box flexDirection="column">
@@ -1983,7 +2009,7 @@ export const register: Register = (on, options) => {
 
       // A task list's rows only in `always`: Claude Code draws its own list for it.
       if (usesWork ? stepRows !== 'never' : stepRows === 'always') {
-        rows.push(...stepRowsOf(list, Math.max(0, Math.min(MAX_TASK_ROWS, maxRows - rows.length - 1)), usesWork ? trailsOf(eta?.items) : {}))
+        rows.push(...stepRowsOf(list, Math.max(0, Math.min(MAX_TASK_ROWS, maxRows - rows.length - 1)), usesWork ? trailsOf(eta?.items) : {}, { key: BREATH_KEY, t }))
       }
 
       return (

@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { ACCENT, CHANGE_MS, WARN, barCells, barSegments, changeSpan } from '../hooks/frames'
+import { ACCENT, CHANGE_MS, COMET_CELLS, COMET_MS, DONE, WARN, barCells, barSegments, changeSpan, spinnerCells, spinnerSvg } from '../hooks/frames'
 
 /** A bar's cells read back: each cell's glyph and colour. */
 function cellsOf(cells: string): { glyph: string; color: number }[] {
@@ -48,4 +48,31 @@ test('the desktop bar is its fill over the track in whole percents, with the spa
   const draining = barSegments(0.25, ACCENT, { from: 0.75, to: 0.25, ageMs: CHANGE_MS * 0.6 })[1]!.percent
   expect(draining > 0 && draining < 50, 'the span given back drains').toBe(true)
   expect(barSegments(0.75, ACCENT, { from: 0.25, to: 0.75, ageMs: CHANGE_MS }), 'over').toEqual([{ key: 'fill', percent: 75, color: '#d97757' }])
+})
+
+test('the spinner is a comet: a bright head with a fading tail sweeping across its cells, then a pause with them all dim', () => {
+  const at = (t: number) => cellsOf(spinnerCells(t, ACCENT))
+  expect(at(0)).toHaveLength(COMET_CELLS)
+  expect(at(0).every(c => c.glyph === '·'), 'before the head enters, every cell is dim').toBe(true)
+  // The head crosses each cell in turn: the brightest cell moves right as the sweep goes on.
+  const brightest = (t: number) => {
+    const cells = at(t)
+    return cells.indexOf(cells.find(c => c.glyph === '●')!)
+  }
+  const step = COMET_MS / (COMET_CELLS + 2)
+  expect([1.1, 2.1, 3.1].map(k => brightest(k * step))).toEqual([0, 1, 2])
+  const head = at(2.1 * step)
+  expect(head[1]?.color, 'the head glows').not.toBe(head[0]?.color)
+  expect(head[0]?.glyph, 'the tail behind it is smaller').not.toBe('●')
+  // One period on, it starts over; the colours change between frames, not only the glyphs.
+  expect(at(COMET_MS + 1.1 * step)).toEqual(at(1.1 * step))
+  expect(at(1.1 * step)).not.toEqual(at(1.1 * step + 70))
+  expect(at(2.1 * step)[1]?.color, 'in the palette of the band').not.toBe(cellsOf(spinnerCells(2.1 * step, DONE))[1]?.color)
+})
+
+test("the desktop's comet is three dots that light in turn on their own", () => {
+  const svg = spinnerSvg(ACCENT)
+  expect(svg.match(/<circle/g)).toHaveLength(3)
+  expect(svg.match(/<animate /g)).toHaveLength(3)
+  expect(svg).toContain('#d97757')
 })

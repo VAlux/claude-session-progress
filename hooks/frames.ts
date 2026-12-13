@@ -15,7 +15,6 @@ const FILLED = 0x2501 // ━
 const EMPTY = 0x2500 // ─
 const HALF = 0x2578 // ╸
 
-const SPINNER = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
 
 function lerp(a: number, b: number, t: number): number {
   const k = Math.max(0, Math.min(1, t))
@@ -131,10 +130,38 @@ export function barCells(width: number, progress: number | null, t: number, pale
   return encode(words)
 }
 
+/** The comet spinner's width in cells, and how long one sweep and the pause after it take. */
+export const COMET_CELLS = 3
+export const COMET_MS = 1_100
+// The tail, in cells: the head at full strength, fading to nothing this far behind it.
+const COMET_TAIL = 2
+
+/**
+ * The live spinner: a comet whose head sweeps across its cells, then off them, leaving them dim for a beat before it comes round again.
+ * Its colours move on every frame, not only its glyphs, so it glides rather than ticks.
+ */
 export function spinnerCells(t: number, palette: Palette): string {
-  const glyph = SPINNER.charCodeAt(Math.floor(t / 80) % SPINNER.length)
-  const pulse = (Math.sin(t / 400) + 1) / 2
-  return encode(Uint32Array.of(glyph, lerp(palette.base, palette.glow, pulse * 0.6), DEFAULT_BG))
+  // The head runs from one cell before the first to the tail's length past the last, so it enters and leaves cleanly.
+  const head = ((t % COMET_MS) / COMET_MS) * (COMET_CELLS + COMET_TAIL) - 1
+  const words = new Uint32Array(COMET_CELLS * 3)
+  for (let i = 0; i < COMET_CELLS; i++) {
+    const d = head - i
+    const k = d >= 0 && d < COMET_TAIL ? 1 - d / COMET_TAIL : 0
+    const glyph = k > 0.6 ? '●' : k > 0.2 ? '•' : '·'
+    const color = k < 0.5 ? lerp(TRACK, palette.base, k * 2) : lerp(palette.base, palette.glow, (k - 0.5) * 2)
+    words.set([glyph.charCodeAt(0), color, DEFAULT_BG], i * 3)
+  }
+  return encode(words)
+}
+
+/** How long the breathing dot takes to swell and fade back. */
+export const BREATH_MS = 1_600
+
+/** The mark of the item in progress: a dot that swells from a speck to full and back, brightening as it grows. */
+export function breathCells(t: number, palette: Palette): string {
+  const k = (1 - Math.cos(((t % BREATH_MS) / BREATH_MS) * 2 * Math.PI)) / 2
+  const glyph = k < 0.2 ? '·' : k < 0.45 ? '∙' : k < 0.75 ? '•' : '●'
+  return encode(Uint32Array.of(glyph.charCodeAt(0), lerp(palette.dim, palette.glow, k), DEFAULT_BG))
 }
 
 export function glyphCells(char: string, color: number): string {
@@ -175,14 +202,20 @@ export function barSegments(progress: number | null, palette: Palette, jump: { f
   return runs
 }
 
-/** The desktop's live spinner: an arc turning on its own. */
+/** The desktop's live spinner: the terminal's comet as three dots that light in turn, animated on their own. */
 export function spinnerSvg(palette: Palette): string {
-  return (
-    '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12">' +
-    `<circle cx="6" cy="6" r="4.5" fill="none" stroke="${hex(palette.base)}" stroke-opacity="0.25" stroke-width="2"/>` +
-    `<path d="M6 1.5 A4.5 4.5 0 0 1 10.5 6" fill="none" stroke="${hex(palette.base)}" stroke-width="2" stroke-linecap="round">` +
-    '<animateTransform attributeName="transform" type="rotate" from="0 6 6" to="360 6 6" dur="0.9s" repeatCount="indefinite"/></path></svg>'
-  )
+  const dur = `${COMET_MS / 1000}s`
+  const dots = [0, 1, 2]
+    .map(i => {
+      // Each dot flares as the head passes, a third of the way further on in the sweep than the one before it.
+      const begin = `${((i * COMET_MS) / (COMET_CELLS + COMET_TAIL) / 1000).toFixed(3)}s`
+      return (
+        `<circle cx="${3 + i * 7}" cy="6" r="2.2" fill="${hex(palette.base)}" opacity="0.25">` +
+        `<animate attributeName="opacity" values="0.25;1;0.25;0.25" keyTimes="0;0.15;0.5;1" dur="${dur}" begin="${begin}" repeatCount="indefinite"/></circle>`
+      )
+    })
+    .join('')
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="12" viewBox="0 0 20 12">${dots}</svg>`
 }
 
 export function duration(ms: number): string {
