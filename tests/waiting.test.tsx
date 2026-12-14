@@ -324,16 +324,18 @@ test("a subagent's own turn start does not restart the main turn", async ($, on)
 test("a quick hand-off's wait keeps its bar moving between the band's once-a-second redraws", async ($, on) => {
   const { clock } = await quickFanOut($, on, 3)
   await clock.advance(10_000)
-  expect((await framesOf($, clock)).bar ?? 0).toBeGreaterThan(7)
+  const frames = await framesOf($, clock)
+  expect(frames.bar ?? 0).toBeGreaterThan(7)
+  expect(frames.spin ?? 0, 'its head row spins as a turn at work does').toBeGreaterThan(7)
 })
 
-test('a long turn that ended waiting on background subagents keeps its bar moving, its mark still', async ($, on) => {
+test('a long turn that ended waiting on background subagents keeps its bar and its spinner moving', async ($, on) => {
   const { clock } = await waitingTurn($, on, 2, true)
   await $.turn.complete(done('t1', 60_000))
   await clock.advance(5_000)
   const frames = await framesOf($, clock)
   expect(frames.bar ?? 0).toBeGreaterThan(7)
-  expect(frames.spin ?? 0, 'the head row shows a mark, not a spinner').toBe(0)
+  expect(frames.spin ?? 0, 'the head row spins while the subagents run').toBeGreaterThan(7)
 })
 
 test("a running subagent's band in its transcript moves between redraws", async ($, on) => {

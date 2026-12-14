@@ -296,6 +296,8 @@ const scene = {
   isMoving: false,
   // Whether the main band's SPINNER_KEY holds a spinner (a live turn), not a still mark (a wait, a summary).
   spins: false,
+  // Whether the main band's bar keeps the share it was drawn with while its spinner moves (a summary still waiting, not counting down).
+  barStill: false,
   // A subagent's band in its transcript: its frames, painted instead of the main band's, `t` (Date.now()) in.
   agentFrame: null as ((t: number) => Frame[]) | null,
   // The Raster key of the step in progress's breathing mark in the band drawn last, or null when it lists none.
@@ -717,7 +719,7 @@ function mainFrames(t: number): Frame[] {
   const jump = sceneJump(t)
   const change = jump === null ? null : changeSpan(jump, jump.ageMs, scene.palette)
   if (change === null) scene.jump = null
-  const frames = [{ key: BAR_KEY, cells: barCells(scene.barWidth, progress, t, scene.palette, { shimmer: true, label, labelColor, change }) }]
+  const frames = scene.barStill && !scene.isFinishing ? [] : [{ key: BAR_KEY, cells: barCells(scene.barWidth, progress, t, scene.palette, { shimmer: true, label, labelColor, change }) }]
   if (!scene.isFinishing && scene.spins) frames.push({ key: SPINNER_KEY, cells: spinnerCells(t, scene.palette) })
   return frames
 }
@@ -726,7 +728,7 @@ function mainFrames(t: number): Frame[] {
  * What the terminal band just drawn leaves the frame loop: whether it moves, and what. A band that moves starts the loop, so a wait
  * or a subagent's band shimmers as a live turn's does, not once a second with each redraw; one that does not stops it, unless a finish eases on.
  */
-function sceneOf($: Dollar, requestId: string | null, look: { isMoving: boolean; spins?: boolean; agentFrame?: (t: number) => Frame[] }) {
+function sceneOf($: Dollar, requestId: string | null, look: { isMoving: boolean; spins?: boolean; barStill?: boolean; agentFrame?: (t: number) => Frame[] }) {
   // A collapsed band is off screen: nothing to paint until it opens again and redraws.
   if (collapsedOn.has('terminal')) {
     requestId = null
@@ -735,6 +737,7 @@ function sceneOf($: Dollar, requestId: string | null, look: { isMoving: boolean;
   scene.requestId = requestId
   scene.isMoving = look.isMoving
   scene.spins = look.spins ?? false
+  scene.barStill = look.barStill ?? false
   scene.agentFrame = look.agentFrame ?? null
   // The band's step rows, drawn after this, name it again if they breathe.
   scene.breathKey = null
@@ -1896,13 +1899,13 @@ export const register: Register = (on, options) => {
       // The frame loop shimmers it; its fill steps to each share done, since Claude's short turns between answers start the bar anew.
       if (isTerminal) {
         Object.assign(scene, { barWidth, target: wave.fill, shown: wave.fill ?? scene.shown, palette: ACCENT, showPct: false, label, labelColor: ACCENT.base, jump: null })
-        sceneOf($, e.requestId, { isMoving: true })
+        sceneOf($, e.requestId, { isMoving: true, spins: true })
       }
       return (
         <Box flexDirection="column">
           {below}
           {headRow(
-            icon === null ? marks.mark(SPINNER_KEY, '◐', ACCENT) : marks.spinner(SPINNER_KEY, ACCENT, t),
+            marks.spinner(SPINNER_KEY, ACCENT, t),
             `Waiting for ${plural(wave.pending, 'subagent')}`,
             'claude',
             `${waitCount(wave)} · ${duration(now - since)}`,
@@ -2070,7 +2073,8 @@ export const register: Register = (on, options) => {
       scene.showPct = showsPct
       scene.label = waitLabel
       scene.labelColor = isUp ? WARN.base : palette.base
-      sceneOf($, e.requestId, { isMoving: isCounting })
+      // While subagents run its head row spins; its bar moves only while it counts down, and keeps its drawn share otherwise.
+      sceneOf($, e.requestId, { isMoving: waiting > 0, spins: waiting > 0, barStill: !isCounting })
     }
     const label = waitLabel !== '' ? waitLabel : !showsPct || barProgress === null ? '' : pctLabel(barProgress)
     const cachePct = sum.tokensIn > 0 ? Math.round((sum.tokensCached / sum.tokensIn) * 100) : 0
@@ -2179,7 +2183,7 @@ export const register: Register = (on, options) => {
         {below}
         {/* No turn time: the engine's closing line (`Brewed for 5m 59s`) or the desktop's footer already says it. */}
         {headRow(
-          icon !== null && waiting > 0 ? marks.spinner(SPINNER_KEY, palette, t) : marks.mark(SPINNER_KEY, mark, palette),
+          waiting > 0 ? marks.spinner(SPINNER_KEY, palette, t) : marks.mark(SPINNER_KEY, mark, palette),
           title,
           color,
           wait !== null ? waitCount(wait) : null,
