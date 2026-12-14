@@ -10,6 +10,9 @@
 #      ffmpeg -i raw.mp4 -vf "fps=10,scale=1000:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff:max_colors=128[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle" demo-full.gif
 #      gifsicle -O3 --lossy=60 demo-full.gif -o demo.gif
 #
+# One turn only, paced for a first-time viewer: the band runs untouched for a while,
+# then each list is focused, opened, held long enough to read, and closed before the next.
+#
 # The session runs with your own settings, other plugins and MCP servers off, so only
 # this mod draws. Your own CLAUDE.md still loads (--safe-mode would skip it, but it
 # also skips --plugin-dir mods), so the appended prompt keeps it off screen.
@@ -26,6 +29,9 @@ Set Height 860
 Set Padding 18
 Set Theme "Catppuccin Mocha"
 Set TypingSpeed 35ms
+# At VHS's default 50 fps the capture falls behind on a window this size and the video plays back
+# several times too fast; 10 fps (the gif's own rate) keeps it at real time.
+Set Framerate 10
 
 Hide
 Type "unset $(env | cut -d= -f1 | grep -E '^CLAUDE')"
@@ -35,60 +41,55 @@ Enter
 Sleep 7s
 Show
 
-# Turn 1: the live band. Open the tool calls, then the files, with the keyboard
-# (VHS has no mouse): ctrl+x tab focuses the band's first count, tab moves between
-# counts in their order (calls, rounds, files, reads, then the cost).
+# The live band. Let it run untouched first: it appears once the turn has made a few
+# calls, and the bar, the step list and the counts move on their own.
+# Lists open with the keyboard (VHS has no mouse): ctrl+x tab focuses the band's first
+# count, tab moves between counts in their order (calls, rounds, files, reads, then the cost),
+# and enter opens the focused one or closes it again.
 Type "Implement plan.md step by step, ticking each box when its step is done."
-Sleep 600ms
+Sleep 1s
 Enter
-Sleep 10s
+Sleep 14s
+
+# The tool calls: focus, a beat to see which count is focused, open, read, close.
 Ctrl+X
 Tab
-Sleep 500ms
+Sleep 1500ms
 Enter
-Sleep 5s
-Tab
-Tab
-Sleep 500ms
+Sleep 7s
 Enter
-Sleep 5s
-# Turn 1 takes about 45 s: wait it out, so the next keys reach the summary.
-Sleep 37s
+Sleep 2500ms
 
-# The summary: its ledger starts with the failed row, then the changed one, so
-# open the files a tab on, then focus the band again and open the failed calls.
-Ctrl+X
+# The files changed, two counts on.
 Tab
-Sleep 500ms
+Sleep 800ms
 Tab
-Sleep 500ms
+Sleep 1500ms
 Enter
-Sleep 5s
-Escape
-Sleep 300ms
-Ctrl+X
-Tab
-Sleep 500ms
+Sleep 7s
 Enter
-Sleep 6s
-Screenshot mid.png
 
-# Turn 2: the summary now carries the session total and its cost.
-Escape
-Sleep 500ms
-Type "Now add three options: --min-length N to skip short words, --ignore FILE to skip the words listed in it, and --json for JSON output. Keep a task list, give each its own test, run the tests, and document them in README.md."
-Sleep 600ms
-Enter
-Sleep 50s
-Screenshot end.png
-Sleep 8s
-
-# Turn 3: Claude hands the review to three subagents, which run in the background,
-# and waits. 8 s in, the band counts them done out of started, fills by that share
-# and labels it with the longest countdown, through Claude's short turns between answers.
-Type "Use three general-purpose subagents in parallel: one writes test_edge.py with ten edge-case tests and runs it; one writes test_cli.py running the CLI with every option and runs it; one writes USAGE.md with an example of every option, running each to show its real output. Tell each to run only plain python3 commands in this folder. Then sum up what they found in three lines."
-Sleep 600ms
-Enter
+# The turn takes 35-45 s: wait it out, and let the summary sit before touching it.
 Sleep 18s
-Screenshot wait.png
-Sleep 60s
+
+# The summary. Escape lets go of the count still focused from the live band (only once the
+# turn is over: while it runs, escape would interrupt it), so ctrl+x tab starts at the ledger's
+# first row, the failed one, then the changed one. First the files changed, then the call that failed.
+Escape
+Sleep 1500ms
+Ctrl+X
+Tab
+Sleep 1200ms
+Tab
+Sleep 1500ms
+Enter
+Sleep 7s
+Escape
+Sleep 2500ms
+Ctrl+X
+Tab
+Sleep 1500ms
+Enter
+Sleep 8s
+Escape
+Sleep 5s
