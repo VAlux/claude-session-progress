@@ -6,7 +6,10 @@
 #    there yourself: the trust dialog defaults to "No, exit".
 # 2. Point SESSION_PROGRESS_DIR at this repository, then from that folder:
 #      vhs /path/to/repo/docs/demo.tape
-# 3. Convert the video:
+# 3. If Claude Code showed a usage-limit warning at the right of the footer (a mod cannot hide
+#    its standing warnings), paint it out first: find its frames by its yellow, then cover each
+#    position with ffmpeg drawbox in the background colour (0x1C1C2C), enabled by frame number.
+#    Convert the video:
 #      ffmpeg -i raw.mp4 -vf "fps=10,scale=1000:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff:max_colors=128[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle" demo-full.gif
 #      gifsicle -O3 --lossy=60 demo-full.gif -o demo.gif
 #
