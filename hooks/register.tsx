@@ -103,6 +103,7 @@ const agents = atom({ plugin: 'session-progress', key: 'agents' } as const, [])
 const openStat = atom({ plugin: 'session-progress', key: 'openStat' } as const, null)
 const showAll = atom({ plugin: 'session-progress', key: 'showAll' } as const, false)
 const showFolded = atom({ plugin: 'session-progress', key: 'showFolded' } as const, false)
+const showAllSteps = atom({ plugin: 'session-progress', key: 'showAllSteps' } as const, false)
 const etaTurn = atom({ plugin: 'session-progress', key: 'eta' } as const, null)
 const waitSince = atom({ plugin: 'session-progress', key: 'waitSince' } as const, null)
 
@@ -1388,6 +1389,7 @@ export const register: Register = (on, options) => {
     const opened = await read($, openStat)
     const isAll = await read($, showAll)
     const isFolded = await read($, showFolded)
+    const isAllSteps = await read($, showAllSteps)
     const tier = tierOf(e.props.bodyColumns)
     const marks = e.surface === 'terminal' ? terminalMarks($.ui.resolve(e), width) : desktopMarks($.ui.resolve(e))
     // The desktop's icons; null on the terminal, whose rows keep their glyphs and spacing as they always were.
@@ -1475,16 +1477,52 @@ export const register: Register = (on, options) => {
       )
 
     /**
-     * Up to `room` rows of a step list, keeping the active step in view, then a `+N more` row; a row with a trail (its estimate) ends
-     * with it. On the terminal the active step's mark breathes: `breath` names its Raster key and the band's time.
+     * A step list in the `space` rows left under the band, at most `MAX_TASK_ROWS` of them until a cut-off count is pressed, keeping
+     * the active step in view. The steps cut off above it are counted on a `+N done` row before it, those below on a `+N more` row
+     * after it; either opens the whole list, which a `show fewer` row folds again. A row with a trail (its estimate) ends with it. On
+     * the terminal the active step's mark breathes: `breath` names its Raster key and the band's time.
      */
-    const stepRowsOf = (list: readonly Task[], room: number, trails: Readonly<Record<string, string>>, breath: { key: string; t: number }) => {
+    const stepRowsOf = (list: readonly Task[], space: number, trails: Readonly<Record<string, string>>, breath: { key: string; t: number }) => {
       const out: JSX.Element[] = []
+      const canFold = isAllSteps && list.length > MAX_TASK_ROWS
+      // Open, the list keeps a row for its `show fewer`.
+      const room = canFold ? space - 1 : Math.min(MAX_TASK_ROWS, space)
       if (list.length === 0 || room <= 0) return out
-      // Keep the active task in view: start from just before the first unfinished one.
-      const firstOpen = Math.max(0, list.findIndex(task => task.status !== 'completed'))
-      const start = Math.max(0, Math.min(firstOpen - 1, list.length - room))
-      const visible = list.slice(start, start + room)
+      // Keep the active task in view: start from just before the first unfinished one, or show the last ones when all are done.
+      const open = list.findIndex(task => task.status !== 'completed')
+      const firstOpen = open === -1 ? list.length : open
+      let start = Math.max(0, Math.min(firstOpen - 1, list.length - room))
+      let count = Math.min(room, list.length)
+      // Cut off on both sides, the list gives up a row so its two counts take no more rows than one would, still showing the active one.
+      if (start > 0 && start + count < list.length && count > 1) {
+        count -= 1
+        if (firstOpen >= start + count) start = firstOpen - count + 1
+      }
+      const visible = list.slice(start, start + count)
+      const above = start
+      const below = list.length - start - visible.length
+      const overflow = (key: 'earlier' | 'more', text: string) => {
+        const shown = isAllSteps ? text : icon === null ? `${text} ▸ show all` : `${text} · Show all`
+        const label =
+          icon === null ? (
+            `    ${shown}`
+          ) : (
+            <Text size="footnote" dimColor>
+              {shown}
+            </Text>
+          )
+        // Already open, the band has no more room to give: the count is only a count.
+        return isAllSteps ? (
+          <Text key={`steps-${key}`} dimColor>
+            {label}
+          </Text>
+        ) : (
+          <Button key={`steps-${key}`} plain dimColor onPress={() => void update($, showAllSteps, () => true)}>
+            {label}
+          </Button>
+        )
+      }
+      if (above > 0) out.push(overflow('earlier', `+${above} done`))
       if (icon !== null) {
         for (const task of visible) {
           const isDone = task.status === 'completed'
@@ -1512,50 +1550,48 @@ export const register: Register = (on, options) => {
             </Box>,
           )
         }
-        const hidden = list.length - visible.length
-        if (hidden > 0) {
+      } else {
+        for (const task of visible) {
+          const isDone = task.status === 'completed'
+          const isActive = task.status === 'in_progress'
+          if (isActive) scene.breathKey = breath.key
+          const row = isActive ? (
+            <Box key={`task-${task.id}`} flexDirection="row">
+              <Text>{'  '}</Text>
+              {marks.breath(breath.key, ACCENT, breath.t)}
+              <Text bold wrap="truncate-end">
+                {` ${task.subject}`}
+              </Text>
+            </Box>
+          ) : (
+            <Text key={`task-${task.id}`} wrap="truncate-end" dimColor strikethrough={false}>
+              <Text color={isDone ? 'success' : 'inactive'}>{isDone ? '  ✓ ' : '  ○ '}</Text>
+              {task.subject}
+            </Text>
+          )
+          const trail = trails[task.id]
           out.push(
-            <Text key="more" size="footnote" dimColor>
-              {`+${hidden} more`}
-            </Text>,
+            trail === undefined ? (
+              row
+            ) : (
+              <Box key={`task-row-${task.id}`} flexDirection="row" justifyContent="space-between" width={marks.rowWidth}>
+                <Box flexShrink={1}>{row}</Box>
+                <Box flexShrink={0}>
+                  <Text dimColor>{` ${trail}`}</Text>
+                </Box>
+              </Box>
+            ),
           )
         }
-        return out
       }
-      for (const task of visible) {
-        const isDone = task.status === 'completed'
-        const isActive = task.status === 'in_progress'
-        if (isActive) scene.breathKey = breath.key
-        const row = isActive ? (
-          <Box key={`task-${task.id}`} flexDirection="row">
-            <Text>{'  '}</Text>
-            {marks.breath(breath.key, ACCENT, breath.t)}
-            <Text bold wrap="truncate-end">
-              {` ${task.subject}`}
-            </Text>
-          </Box>
-        ) : (
-          <Text key={`task-${task.id}`} wrap="truncate-end" dimColor strikethrough={false}>
-            <Text color={isDone ? 'success' : 'inactive'}>{isDone ? '  ✓ ' : '  ○ '}</Text>
-            {task.subject}
-          </Text>
-        )
-        const trail = trails[task.id]
+      if (below > 0) out.push(overflow('more', `+${below} more`))
+      if (canFold) {
         out.push(
-          trail === undefined ? (
-            row
-          ) : (
-            <Box key={`task-row-${task.id}`} flexDirection="row" justifyContent="space-between" width={marks.rowWidth}>
-              <Box flexShrink={1}>{row}</Box>
-              <Box flexShrink={0}>
-                <Text dimColor>{` ${trail}`}</Text>
-              </Box>
-            </Box>
-          ),
+          <Button key="steps-fewer" plain dimColor onPress={() => void update($, showAllSteps, () => false)}>
+            {icon === null ? '    ▴ show fewer' : 'Show fewer'}
+          </Button>,
         )
       }
-      const hidden = list.length - visible.length
-      if (hidden > 0) out.push(<Text key="more" dimColor>{`    +${hidden} more`}</Text>)
       return out
     }
 
@@ -1862,7 +1898,7 @@ export const register: Register = (on, options) => {
         rows.push(runningRow(run.lastActivity))
       }
       // Claude Code draws no list for a subagent, so its band lists it unless step rows are off.
-      if (stepRows !== 'never') rows.push(...stepRowsOf(list, Math.max(0, Math.min(MAX_TASK_ROWS, maxRows - rows.length - 1)), usesWork ? trailsOf(runEta?.items) : {}, { key: AGENT_BREATH_KEY, t }))
+      if (stepRows !== 'never') rows.push(...stepRowsOf(list, maxRows - rows.length - 1, usesWork ? trailsOf(runEta?.items) : {}, { key: AGENT_BREATH_KEY, t }))
 
       return (
         <Box flexDirection="column">
@@ -2012,7 +2048,7 @@ export const register: Register = (on, options) => {
 
       // A task list's rows only in `always`: Claude Code draws its own list for it.
       if (usesWork ? stepRows !== 'never' : stepRows === 'always') {
-        rows.push(...stepRowsOf(list, Math.max(0, Math.min(MAX_TASK_ROWS, maxRows - rows.length - 1)), usesWork ? trailsOf(eta?.items) : {}, { key: BREATH_KEY, t }))
+        rows.push(...stepRowsOf(list, maxRows - rows.length - 1, usesWork ? trailsOf(eta?.items) : {}, { key: BREATH_KEY, t }))
       }
 
       return (

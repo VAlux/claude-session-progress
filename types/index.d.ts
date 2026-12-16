@@ -302,6 +302,8 @@ declare module 'claude-code' {
       showAll: boolean
       /** The counts a narrow band folds are open on a row of their own: set by pressing its `⋯ N more` button. */
       showFolded: boolean
+      /** The step list shows every step, not the few around the one in progress: set by pressing its `+N done` or `+N more` row. */
+      showAllSteps: boolean
       /** The main turn's countdown: made at `turn.start`, kept past its end while it waits on subagents. */
       eta: EtaTurn | null
       /**
