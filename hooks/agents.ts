@@ -1,14 +1,23 @@
 // The rows a band draws under its bar while Claude waits on subagents: one per subagent, and the counts of those that do not fit.
 
 import type { AgentRun, Task } from '../types'
-import { duration, etaValue, plural } from './frames'
+import { duration, etaValue, isGrowing } from './frames'
 import { workTasks } from './report'
 
 /** A subagent's row state: still running, or how it ended. */
 export type AgentState = 'running' | 'answer' | 'aborted' | 'error'
 
-/** A subagent's row: its state for the mark, its text, and what it is doing now (dim, cut first). */
-export type AgentLine = { key: string; state: AgentState; text: string; activity: string | null }
+/**
+ * How a part of a row is drawn, after the band's stats: a name strong while it runs; a count's number bright and its unit dim; the
+ * mini bar's filled cells in the state's color and its empty ones dim; the countdown in the accent, amber with `↑` while it has just
+ * grown; the type and the separators dim.
+ */
+export type AgentTone = 'name' | 'meta' | 'value' | 'unit' | 'barOn' | 'barOff' | 'eta' | 'up'
+
+export type AgentPart = { text: string; tone: AgentTone }
+
+/** A subagent's row: its state for the mark, its parts (and their text joined), and what it is doing now (dim, cut first). */
+export type AgentLine = { key: string; state: AgentState; text: string; parts: AgentPart[]; activity: string | null }
 
 /** The cells a subagent's name takes at most, so its countdown stays on the row. */
 export const MAX_NAME = 32
@@ -25,9 +34,13 @@ export function planProgress(list: readonly Task[]): number | null {
 
 /** A small text bar of `cells` cells: `▰▰▰▱▱▱` at a half. */
 export function miniBar(fill: number, cells = MINI_CELLS): string {
-  const on = Math.max(0, Math.min(cells, Math.round(fill * cells)))
+  const on = filledCells(fill, cells)
   return '▰'.repeat(on) + '▱'.repeat(cells - on)
 }
+
+const filledCells = (fill: number, cells: number) => Math.max(0, Math.min(cells, Math.round(fill * cells)))
+
+const part = (text: string, tone: AgentTone): AgentPart => ({ text, tone })
 
 const cut = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`)
 
@@ -40,8 +53,8 @@ const stateOf = (run: AgentRun): AgentState => (run.finishedAt === null ? 'runni
 export function agentLine(run: AgentRun, o: { now: number; eta: boolean; narrow: boolean }): AgentLine {
   const state = stateOf(run)
   const isRunning = state === 'running'
-  const parts: string[] = [cut(run.description ?? run.type ?? 'subagent', MAX_NAME)]
-  if (!o.narrow && run.description !== null && run.type !== null) parts.push(run.type)
+  const groups: AgentPart[][] = [[part(cut(run.description ?? run.type ?? 'subagent', MAX_NAME), 'name')]]
+  if (!o.narrow && run.description !== null && run.type !== null) groups.push([part(run.type, 'meta')])
 
   const work = o.eta ? (run.eta?.work ?? null) : null
   const usesWork = work !== null && run.tasks.length === 0
@@ -50,17 +63,27 @@ export function agentLine(run: AgentRun, o: { now: number; eta: boolean; narrow:
     const done = list.filter(task => task.status === 'completed').length
     // An answer is the whole of it, as the subagent's own band fills: a countdown's fill stops short of the end.
     const fill = state === 'answer' ? 1 : o.eta ? (run.eta?.fill ?? null) : planProgress(list)
-    parts.push(`${done}/${list.length} ${usesWork ? 'items' : 'tasks'}${fill === null ? '' : ` ${miniBar(fill)}`}`)
+    const progress = [part(`${done}/${list.length}`, 'value'), part(` ${usesWork ? 'items' : 'tasks'}`, 'unit')]
+    if (fill !== null) {
+      const on = filledCells(fill, MINI_CELLS)
+      progress.push(part(' ', 'unit'))
+      if (on > 0) progress.push(part('▰'.repeat(on), 'barOn'))
+      if (on < MINI_CELLS) progress.push(part('▱'.repeat(MINI_CELLS - on), 'barOff'))
+    }
+    groups.push(progress)
   }
 
   const left = o.eta && isRunning ? (run.eta?.last ?? null) : null
-  const calls = o.narrow ? [] : [plural(run.toolCalls, 'call')]
-  if (left !== null) parts.push(`${etaValue(left.ms)} left`)
-  else if (isRunning) parts.push(...calls, duration(o.now - run.startedAt))
-  else parts.push(...calls, `took ${duration(run.durationMs ?? (run.finishedAt ?? o.now) - run.startedAt)}`)
+  const calls = o.narrow ? [] : [[part(String(run.toolCalls), 'value'), part(run.toolCalls === 1 ? ' call' : ' calls', 'unit')]]
+  if (left !== null) {
+    const isUp = isGrowing(run.eta?.upUntil, o.now)
+    groups.push([isUp ? part(`${etaValue(left.ms)} left ↑`, 'up') : part(`${etaValue(left.ms)} left`, 'eta')])
+  } else if (isRunning) groups.push(...calls, [part(duration(o.now - run.startedAt), 'value')])
+  else groups.push(...calls, [part('took ', 'unit'), part(duration(run.durationMs ?? (run.finishedAt ?? o.now) - run.startedAt), 'value')])
 
+  const parts = groups.flatMap((group, i) => (i === 0 ? group : [part(' · ', 'meta'), ...group]))
   const activity = isRunning && !o.narrow ? (run.running[run.running.length - 1]?.label ?? run.lastActivity) : null
-  return { key: run.id, state, text: parts.join(' · '), activity }
+  return { key: run.id, state, text: parts.map(p => p.text).join(''), parts, activity }
 }
 
 /**

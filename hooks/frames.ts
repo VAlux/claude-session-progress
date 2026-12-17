@@ -164,6 +164,46 @@ export function breathCells(t: number, palette: Palette): string {
   return encode(Uint32Array.of(glyph.charCodeAt(0), lerp(palette.dim, palette.glow, k), DEFAULT_BG))
 }
 
+/** How long a subagent's sonar ping takes: its ring spreading out, then a beat at rest. */
+export const PING_MS = 1_400
+// The share of a ping the ring spends spreading; the rest of it is the beat at rest.
+const PING_SPREAD = 0.7
+const PING_GLYPHS = ['●', '◉', '◎', '○'] as const
+
+/** Where a ping is at `t`, `phase` ms further on: 0 to 1 while the ring spreads, null in the beat at rest. */
+function pingAt(t: number, phase: number): number | null {
+  const k = ((((t + phase) % PING_MS) + PING_MS) % PING_MS) / PING_MS
+  return k < PING_SPREAD ? k / PING_SPREAD : null
+}
+
+/**
+ * The mark of a subagent at work: a sonar ping, unlike the breathing dot of the step in progress. The dot flares, a ring spreads out
+ * from it and fades, then a small dim dot rests a beat before the next. `phase` sets each row a little further on, so they ping in turn.
+ */
+export function pingCells(t: number, palette: Palette, phase = 0): string {
+  const s = pingAt(t, phase)
+  if (s === null) return glyphCells('•', palette.dim)
+  const glyph = PING_GLYPHS[Math.min(PING_GLYPHS.length - 1, Math.floor(s * PING_GLYPHS.length))]!
+  const color = s < 0.25 ? lerp(palette.base, palette.glow, s * 4) : lerp(palette.glow, TRACK, (s - 0.25) / 0.75)
+  return glyphCells(glyph, color)
+}
+
+/** The desktop's ping: a dot with a ring that spreads and fades on its own, `phase` ms further on, as `pingCells` draws it. */
+export function pingSvg(palette: Palette, phase = 0): string {
+  const dur = `${PING_MS / 1000}s`
+  const begin = `${(-phase / 1000).toFixed(3)}s`
+  const color = hex(palette.base)
+  const times = `0;${PING_SPREAD};1`
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14">` +
+    `<circle cx="7" cy="7" r="2.5" fill="${color}"/>` +
+    `<circle cx="7" cy="7" r="2.5" fill="none" stroke="${color}" stroke-width="1.4" opacity="0">` +
+    `<animate attributeName="r" values="2.5;6.2;6.2" keyTimes="${times}" dur="${dur}" begin="${begin}" repeatCount="indefinite"/>` +
+    `<animate attributeName="opacity" values="0.9;0;0" keyTimes="${times}" dur="${dur}" begin="${begin}" repeatCount="indefinite"/>` +
+    `</circle></svg>`
+  )
+}
+
 export function glyphCells(char: string, color: number): string {
   return encode(Uint32Array.of(char.charCodeAt(0), color, DEFAULT_BG))
 }

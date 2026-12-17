@@ -133,3 +133,34 @@ test("a subagent that answered fills its mini bar, whatever its countdown's fill
   const stopped = agentLine(reporting({ finishedAt: NOW, durationMs: 65_000, reason: 'aborted' }), full)
   expect(stopped.text.includes('▰▰▰▱▱▱')).toBe(true)
 })
+
+/** The text of each part of a row with `tone`. */
+const toned = (line: ReturnType<typeof agentLine>, tone: string) => line.parts.filter(p => p.tone === tone).map(p => p.text)
+
+test("a row's parts carry their tone: counts bright, units and separators dim, the bar split, the countdown accented", () => {
+  const line = agentLine(reporting(), full)
+  expect(line.parts.map(p => p.text).join('')).toBe(line.text)
+  expect(toned(line, 'name')).toEqual(['Write migration'])
+  expect(toned(line, 'value')).toEqual(['2/6'])
+  expect(toned(line, 'barOn')).toEqual(['▰▰▰'])
+  expect(toned(line, 'barOff')).toEqual(['▱▱▱'])
+  expect(toned(line, 'eta')).toEqual(['~2m left'])
+  expect(toned(line, 'meta')).toContain(' · ')
+  expect(toned(line, 'meta')).toContain('general-purpose')
+})
+
+test("a row's calls and time are bright numbers with dim units", () => {
+  const running = agentLine(run({ type: null }), full)
+  expect(toned(running, 'value')).toEqual(['4', '40s'])
+  expect(toned(running, 'unit')).toEqual([' calls'])
+  const finished = agentLine(run({ type: null, finishedAt: NOW, durationMs: 65_000, reason: 'answer' }), full)
+  expect(toned(finished, 'value')).toEqual(['4', '1m 05s'])
+  expect(toned(finished, 'unit')).toEqual([' calls', 'took '])
+})
+
+test('a countdown that just grew is marked up, as the main bar marks it', () => {
+  const grown = reporting()
+  const line = agentLine({ ...grown, eta: { ...grown.eta!, upUntil: NOW + 3_000 } }, full)
+  expect(toned(line, 'up')).toEqual(['~2m left ↑'])
+  expect(toned(line, 'eta')).toEqual([])
+})

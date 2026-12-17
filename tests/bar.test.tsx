@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { ACCENT, CHANGE_MS, COMET_CELLS, COMET_MS, DONE, WARN, barCells, barSegments, changeSpan, spinnerCells, spinnerSvg } from '../hooks/frames'
+import { ACCENT, CHANGE_MS, COMET_CELLS, COMET_MS, DONE, PING_MS, WARN, barCells, barSegments, breathCells, changeSpan, pingCells, pingSvg, spinnerCells, spinnerSvg } from '../hooks/frames'
 
 /** A bar's cells read back: each cell's glyph and colour. */
 function cellsOf(cells: string): { glyph: string; color: number }[] {
@@ -75,4 +75,29 @@ test("the desktop's comet is three dots that light in turn on their own", () => 
   expect(svg.match(/<circle/g)).toHaveLength(3)
   expect(svg.match(/<animate /g)).toHaveLength(3)
   expect(svg).toContain('#d97757')
+})
+
+test("a subagent's ping spreads a ring out from the dot, fading, then rests a beat before the next", () => {
+  const at = (t: number, phase = 0) => cellsOf(pingCells(t, ACCENT, phase))[0]!
+  expect(at(0).glyph, 'it starts as the full dot').toBe('●')
+  expect(at(0.45 * PING_MS).glyph, 'then a ring spreads').toBe('◎')
+  expect(at(0.6 * PING_MS).glyph, 'to its widest').toBe('○')
+  expect(at(0.9 * PING_MS).glyph, 'and rests').toBe('•')
+  expect(at(0.6 * PING_MS).color, 'fading as it spreads').not.toBe(at(0).color)
+  expect(at(PING_MS).glyph, 'then pings again').toBe('●')
+  expect(at(0, 0.45 * PING_MS).glyph, 'a later row is further on in its ping').toBe('◎')
+})
+
+test('the ping is not the breathing dot', () => {
+  const glyphs = (cells: (t: number) => string) => new Set(Array.from({ length: 40 }, (_, i) => cellsOf(cells(i * 50))[0]!.glyph))
+  const ping = glyphs(t => pingCells(t, ACCENT))
+  expect(ping.has('◎')).toBe(true)
+  expect(glyphs(t => breathCells(t, ACCENT)).has('◎')).toBe(false)
+})
+
+test("the desktop's ping animates on its own and starts later for a later row", () => {
+  const svg = pingSvg(ACCENT, 0)
+  expect(svg.includes('<animate')).toBe(true)
+  expect(svg.includes('repeatCount="indefinite"')).toBe(true)
+  expect(pingSvg(ACCENT, 350)).not.toBe(svg)
 })

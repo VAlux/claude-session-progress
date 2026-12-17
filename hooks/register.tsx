@@ -48,6 +48,8 @@ import {
   plural,
   shortToolName,
   breathCells,
+  pingCells,
+  pingSvg,
   COMET_CELLS,
   spinnerCells,
   spinnerSvg,
@@ -135,6 +137,8 @@ const FINISH_MS = 1_400
 const SPINNER_KEY = 'spin'
 const BAR_KEY = 'bar'
 const MAX_TASK_ROWS = 5
+// How much later each running subagent's ping starts than the one in the row above.
+const PING_STAGGER_MS = 350
 const MAX_DETAIL_ROWS = 8
 // The summary ledger's label column, in cells: its longest label and a space after it.
 const LEDGER_LABEL = 9
@@ -180,6 +184,8 @@ type Marks = {
   mark(key: string, glyph: string, palette: Palette): JSX.Element
   /** The step in progress's mark: a dot the frame loop breathes. */
   breath(key: string, palette: Palette, t: number): JSX.Element
+  /** A running subagent's mark: a sonar ping, `phase` ms further on than the first row's. */
+  ping(key: string, palette: Palette, t: number, phase: number): JSX.Element
   bar(key: string, columns: number, progress: number | null, t: number, palette: Palette, look: BarLook): JSX.Element
   /** The desktop's icon before a row's text, `size` px square; null on the terminal, which keeps its glyphs. */
   icon: ((key: string, name: IconName, color: Color | undefined, size?: number) => JSX.Element) | null
@@ -193,6 +199,7 @@ function terminalMarks({ Raster }: Elements['terminal'], width: number): Marks {
     spinner: (key, palette, t) => <Raster key={key} columns={COMET_CELLS} rows={1} cells={spinnerCells(t, palette)} />,
     mark: (key, glyph, palette) => <Raster key={key} columns={1} rows={1} cells={glyphCells(glyph, palette.base)} />,
     breath: (key, palette, t) => <Raster key={key} columns={1} rows={1} cells={breathCells(t, palette)} />,
+    ping: (key, palette, t, phase) => <Raster key={key} columns={1} rows={1} cells={pingCells(t, palette, phase)} />,
     bar: (key, columns, progress, t, palette, { jump, ...look }) => (
       <Raster
         key={key}
@@ -221,6 +228,7 @@ function desktopMarks({ Box, Text, Svg }: Elements['desktop']): Marks {
     icon,
     spinner: (key, palette) => <Svg key={key} source={spinnerSvg(palette)} alt="Working" width={Math.round((ICON_PX * 5) / 3)} height={ICON_PX} isInteractive />,
     breath: (key, palette) => <Svg key={key} source={iconSvg('active', hex(palette.base))} alt={ICON_ALTS.active} width={ICON_PX} height={ICON_PX} />,
+    ping: (key, palette, _t, phase) => <Svg key={key} source={pingSvg(palette, phase)} alt="Working" width={ICON_PX} height={ICON_PX} />,
     mark: (key, glyph, palette) => {
       const name = GLYPH_ICONS[glyph]
       return name === undefined ? (
@@ -304,6 +312,8 @@ const scene = {
   agentFrame: null as ((t: number) => Frame[]) | null,
   // The Raster key of the step in progress's breathing mark in the band drawn last, or null when it lists none.
   breathKey: null as string | null,
+  // The running subagents' pinging marks: each Raster key and how far on its ping is.
+  pings: [] as { key: string; phase: number }[],
 }
 
 /** One Raster's cells the frame loop paints. */
@@ -702,6 +712,7 @@ function paint($: Dollar) {
   // A subagent's band in view: the main bar's finish eases on above, out of sight.
   const frames = scene.agentFrame !== null ? scene.agentFrame(t) : mainFrames(t)
   if (scene.breathKey !== null && scene.isMoving && !scene.isFinishing) frames.push({ key: scene.breathKey, cells: breathCells(t, ACCENT) })
+  if (scene.isMoving && !scene.isFinishing) for (const ping of scene.pings) frames.push({ key: ping.key, cells: pingCells(t, ACCENT, ping.phase) })
   for (const frame of frames) $.ui.blit({ requestId: scene.requestId, key: frame.key, cells: frame.cells }).catch(skipFrame)
 }
 
@@ -734,8 +745,9 @@ function sceneOf($: Dollar, requestId: string | null, look: { isMoving: boolean;
   scene.spins = look.spins ?? false
   scene.barStill = look.barStill ?? false
   scene.agentFrame = look.agentFrame ?? null
-  // The band's step rows, drawn after this, name it again if they breathe.
+  // The band's step rows, drawn after this, name it again if they breathe; its subagent rows, theirs if they ping.
   scene.breathKey = null
+  scene.pings = []
   if (look.isMoving) startFrames($)
   else if (!scene.isFinishing) stopFrames()
 }
@@ -1489,18 +1501,75 @@ export const register: Register = (on, options) => {
           </Text>
         )
       if (doneFolded > 0) out.push(fold('agents-done', `  ✓ ${doneFolded} done`))
+      const t = Date.now()
+      // Each running row pings a little after the one above it, so they ping in turn rather than together.
+      let pinging = 0
       for (const run of shown) {
         const line = agentLine(run, { now, eta: config.eta, narrow })
         const color: Color = line.state === 'running' ? 'claude' : line.state === 'answer' ? 'success' : line.state === 'aborted' ? 'warning' : 'error'
         const activity = line.activity === null ? null : ` ↳ ${line.activity}`
-        if (icon === null) {
-          const glyph = line.state === 'running' ? '●' : line.state === 'answer' ? '✓' : line.state === 'aborted' ? '■' : '✗'
+        const isLive = line.state === 'running'
+        // Each part as the band draws its stats: the name strong while it runs, numbers bright and units dim, the bar's fill in the
+        // state's color, the countdown in the accent (amber while it has just grown).
+        const parts = line.parts.map((p, i) => {
+          const key = `p${i}`
+          switch (p.tone) {
+            case 'name':
+              return isLive ? (
+                <Text key={key} bold={icon === null} weight={icon === null ? undefined : 'semibold'}>
+                  {p.text}
+                </Text>
+              ) : (
+                <Text key={key}>{p.text}</Text>
+              )
+            case 'value':
+              return <Text key={key}>{p.text}</Text>
+            case 'barOn':
+              return (
+                <Text key={key} color={color}>
+                  {p.text}
+                </Text>
+              )
+            case 'eta':
+              return (
+                <Text key={key} color="claude">
+                  {p.text}
+                </Text>
+              )
+            case 'up':
+              return (
+                <Text key={key} color="warning">
+                  {p.text}
+                </Text>
+              )
+            default:
+              return (
+                <Text key={key} dimColor>
+                  {p.text}
+                </Text>
+              )
+          }
+        })
+        const ping = isLive ? { key: `agent-ping-${run.id}`, phase: PING_STAGGER_MS * pinging++ } : null
+        if (icon === null && ping !== null) {
+          scene.pings.push(ping)
+          out.push(
+            <Box key={`agent-${run.id}`} flexDirection="row">
+              <Text>{'  '}</Text>
+              {marks.ping(ping.key, ACCENT, t, ping.phase)}
+              <Text wrap="truncate-end">
+                {' '}
+                {parts}
+                {activity !== null && <Text dimColor>{activity}</Text>}
+              </Text>
+            </Box>,
+          )
+        } else if (icon === null) {
+          const glyph = line.state === 'answer' ? '✓' : line.state === 'aborted' ? '■' : '✗'
           out.push(
             <Text key={`agent-${run.id}`} wrap="truncate-end">
               <Text color={color}>{`  ${glyph} `}</Text>
-              <Text bold={line.state === 'running'} dimColor={line.state !== 'running'}>
-                {line.text}
-              </Text>
+              {parts}
               {activity !== null && <Text dimColor>{activity}</Text>}
             </Text>,
           )
@@ -1508,10 +1577,10 @@ export const register: Register = (on, options) => {
           const name: IconName = line.state === 'running' ? 'active' : line.state === 'answer' ? 'done' : line.state === 'aborted' ? 'stopped' : 'failed'
           out.push(
             <Box key={`agent-row-${run.id}`} flexDirection="row" alignItems="center" columnGap="xs" width="100%">
-              {icon(`agent-icon-${run.id}`, name, color, ICON_PX)}
+              {ping !== null ? marks.ping(ping.key, ACCENT, t, ping.phase) : icon(`agent-icon-${run.id}`, name, color, ICON_PX)}
               <Box flexShrink={1}>
-                <Text weight={line.state === 'running' ? 'semibold' : undefined} dimColor={line.state !== 'running'} wrap="truncate-end">
-                  {line.text}
+                <Text wrap="truncate-end">
+                  {parts}
                   {activity !== null && <Text size="footnote" dimColor>{activity}</Text>}
                 </Text>
               </Box>

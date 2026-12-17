@@ -464,3 +464,54 @@ test('with the countdown off, no subagent row names a time left', { options: { e
   expect(has(shown, /Task 1 · general-purpose/)).toBe(true)
   expect(has(shown, /left/)).toBe(false)
 })
+
+for (const surface of ['terminal', 'desktop'] as const) {
+  test(`${surface}: a subagent row draws its countdown in the accent, its bar's fill in its state's color, empty cells and units dim`, async ($, on) => {
+    const { clock } = await waitingTurn($, on, 2)
+    for (const id of ['a1', 'a2']) {
+      await round($, 1, id)
+      await report($, { left: [{ do: 'rework the cache', size: 'l' }, { do: 'test it', size: 's' }] }, id)
+    }
+    await $.turn.complete(done('a2', 40_000, 'a2'))
+    await clock.advance(5_000)
+    const ui = await $.ui.mount({
+      plugin: PLUGIN,
+      surface,
+      component: 'AbovePrompt',
+      props: { hasSurvey: false, isCollapsed: false, isWorking: true, maxRows: 30, bodyColumns: 120, scroll: { offset: 0, bodyRows: 30 }, view: {} },
+    })
+    const texts = await ui.findAll({ type: 'Text' })
+    await ui.unmount()
+    const colorOf = (re: RegExp) => texts.filter(el => re.test(el.text) && el.children.length <= 1).map(el => (el.props.dimColor === true ? 'dim' : String(el.props.color)))
+    expect(colorOf(/^~.* left$/)).toContain('claude')
+    expect(colorOf(/^▰▰▰▰▰▰$/)).toContain('success')
+    expect(colorOf(/^▱+$/)).toContain('dim')
+    expect(colorOf(/^ items$/)).toContain('dim')
+  })
+}
+
+test("terminal: each running subagent's dot pings in the frame loop, a finished one's does not", async ($, on) => {
+  const { clock } = await waitingTurn($, on, 3)
+  await $.turn.complete(done('a2', 40_000, 'a2'))
+  await clock.advance(1_000)
+  const taken = await framesOf($, clock, {}, true)
+  expect(taken['agent-ping-a1'] ?? 0).toBeGreaterThan(0)
+  expect(taken['agent-ping-a3'] ?? 0).toBeGreaterThan(0)
+  expect(taken['agent-ping-a2'] ?? 0).toBe(0)
+})
+
+test("desktop: a running subagent's dot is an animated ping", async ($, on) => {
+  const { clock } = await waitingTurn($, on, 2)
+  await clock.advance(1_000)
+  const ui = await $.ui.mount({
+    plugin: PLUGIN,
+    surface: 'desktop',
+    component: 'AbovePrompt',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: true, maxRows: 30, bodyColumns: 120, scroll: { offset: 0, bodyRows: 30 }, view: {} },
+  })
+  // The kit drops an Svg's key: a ping is the image whose ring spreads.
+  const pings = (await ui.findAll({ type: 'Svg' })).filter(svg => String(svg.props.source).includes('attributeName="r"'))
+  await ui.unmount()
+  expect(pings.length).toBe(2)
+  expect(String(pings[0]!.props.source).includes('<animate')).toBe(true)
+})
