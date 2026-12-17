@@ -31,7 +31,7 @@ function run(over: Partial<AgentRun> = {}): AgentRun {
   }
 }
 
-/** A run that reported 2 items done and 4 left, half way along its bar, with about 2 minutes left. */
+/** A run that reported 2 items done and 4 left, half way along its countdown's bar, with about 2 minutes left. */
 function reporting(over: Partial<AgentRun> = {}): AgentRun {
   const eta = {
     ...freshEta(NOW - 40_000),
@@ -47,7 +47,7 @@ const full = { now: NOW, eta: true, narrow: false }
 test('a reporting subagent shows its items, its bar and its countdown', () => {
   const line = agentLine(reporting(), full)
   expect(line.state).toBe('running')
-  expect(line.text).toBe('Write migration · general-purpose · 2/6 items ▰▰▰▱▱▱ · ~2m left')
+  expect(line.text).toBe('Write migration · general-purpose · 2/6 items ▰▰▱▱▱▱ · ~2m left')
 })
 
 test('a subagent that reported nothing shows its calls and time, and no bar', () => {
@@ -131,7 +131,7 @@ test("a subagent that answered fills its mini bar, whatever its countdown's fill
   const line = agentLine(reporting({ finishedAt: NOW, durationMs: 65_000, reason: 'answer' }), full)
   expect(line.text.includes('▰▰▰▰▰▰')).toBe(true)
   const stopped = agentLine(reporting({ finishedAt: NOW, durationMs: 65_000, reason: 'aborted' }), full)
-  expect(stopped.text.includes('▰▰▰▱▱▱')).toBe(true)
+  expect(stopped.text.includes('▰▰▱▱▱▱')).toBe(true)
 })
 
 /** The text of each part of a row with `tone`. */
@@ -142,8 +142,8 @@ test("a row's parts carry their tone: counts bright, units and separators dim, t
   expect(line.parts.map(p => p.text).join('')).toBe(line.text)
   expect(toned(line, 'name')).toEqual(['Write migration'])
   expect(toned(line, 'value')).toEqual(['2/6'])
-  expect(toned(line, 'barOn')).toEqual(['▰▰▰'])
-  expect(toned(line, 'barOff')).toEqual(['▱▱▱'])
+  expect(toned(line, 'barOn')).toEqual(['▰▰'])
+  expect(toned(line, 'barOff')).toEqual(['▱▱▱▱'])
   expect(toned(line, 'eta')).toEqual(['~2m left'])
   expect(toned(line, 'meta')).toContain(' · ')
   expect(toned(line, 'meta')).toContain('general-purpose')
@@ -163,4 +163,12 @@ test('a countdown that just grew is marked up, as the main bar marks it', () => 
   const line = agentLine({ ...grown, eta: { ...grown.eta!, upUntil: NOW + 3_000 } }, full)
   expect(toned(line, 'up')).toEqual(['~2m left ↑'])
   expect(toned(line, 'eta')).toEqual([])
+})
+
+test('the mini bar fills by the items done, as its count says, not by how far its countdown has got', () => {
+  const ahead = reporting()
+  const line = agentLine({ ...ahead, eta: { ...ahead.eta!, fill: 0.8 } }, full)
+  expect(line.text).toBe('Write migration · general-purpose · 2/6 items ▰▰▱▱▱▱ · ~2m left')
+  const behind = agentLine({ ...ahead, eta: { ...ahead.eta!, fill: 0.05 } }, full)
+  expect(toned(behind, 'barOn')).toEqual(['▰▰'])
 })

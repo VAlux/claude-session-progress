@@ -61,15 +61,13 @@ export function agentLine(run: AgentRun, o: { now: number; eta: boolean; narrow:
   const list = usesWork ? workTasks(work) : run.tasks
   if (!o.narrow && list.length > 0) {
     const done = list.filter(task => task.status === 'completed').length
-    // An answer is the whole of it, as the subagent's own band fills: a countdown's fill stops short of the end.
-    const fill = state === 'answer' ? 1 : o.eta ? (run.eta?.fill ?? null) : planProgress(list)
+    // The bar shows the count beside it, so the two never disagree; an answer is the whole of it, as the subagent's own band fills.
+    const fill = state === 'answer' ? 1 : done / list.length
     const progress = [part(`${done}/${list.length}`, 'value'), part(` ${usesWork ? 'items' : 'tasks'}`, 'unit')]
-    if (fill !== null) {
-      const on = filledCells(fill, MINI_CELLS)
-      progress.push(part(' ', 'unit'))
-      if (on > 0) progress.push(part('▰'.repeat(on), 'barOn'))
-      if (on < MINI_CELLS) progress.push(part('▱'.repeat(MINI_CELLS - on), 'barOff'))
-    }
+    const on = filledCells(fill, MINI_CELLS)
+    progress.push(part(' ', 'unit'))
+    if (on > 0) progress.push(part('▰'.repeat(on), 'barOn'))
+    if (on < MINI_CELLS) progress.push(part('▱'.repeat(MINI_CELLS - on), 'barOff'))
     groups.push(progress)
   }
 
