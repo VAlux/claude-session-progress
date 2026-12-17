@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { Color, Elements, EngineInterface, Register, Timer } from 'claude-code'
 
 import type { AgentRun, Detail, Dollars, EtaPending, EtaTurn, Live, PlanChange, Spread, StatKind, Summary, Task, TaskStatus, Totals } from '../types'
+import { agentLine, foldAgents, planProgress } from './agents'
 import {
   ICONS,
   changedFiles,
@@ -382,7 +383,7 @@ function freshAgent(id: string, startedAt: number): AgentRun {
 const isRunning = (run: AgentRun) => run.finishedAt === null
 
 /** A main turn's wait on its subagents: how many are done of those it waits on, the bar's fill, and the longest countdown left. */
-type Wait = { done: number; pending: number; total: number; fill: number | null; longest: Spread | null }
+type Wait = { done: number; pending: number; total: number; fill: number | null; longest: Spread | null; runs: AgentRun[] }
 
 /**
  * The wait on the subagents the main loop dispatched since `since`: during the turn those alone, after it any earlier one still running too.
@@ -398,7 +399,7 @@ function waitOf(runs: readonly AgentRun[], since: number | null, isAfterTurn: bo
   // A subagent with no estimate yet does not hide the others'.
   const spreads = pending.flatMap(run => (run.eta?.last == null ? [] : [run.eta.last]))
   const longest = config.eta && spreads.length > 0 ? combine(null, spreads) : null
-  return { done, pending: pending.length, total: list.length, fill, longest }
+  return { done, pending: pending.length, total: list.length, fill, longest, runs: list }
 }
 
 /** `2/5 subagents`: done out of those waited on, as the band counts tasks. */
@@ -474,13 +475,6 @@ async function reconcileAgents($: Dollar) {
   await update($, agents, list =>
     list.map(run => (isRunning(run) && ended.has(run.id) ? { ...run, finishedAt: now, reason: ended.get(run.id)!, running: [] } : run)),
   )
-}
-
-function planProgress(list: readonly Task[]): number | null {
-  if (list.length === 0) return null
-  const done = list.filter(t => t.status === 'completed').length
-  const active = list.filter(t => t.status === 'in_progress').length
-  return (done + active * 0.5) / list.length
 }
 
 /** Reads the history once a session: at its start, or at a turn's when the session started before the mod. */
@@ -1477,6 +1471,59 @@ export const register: Register = (on, options) => {
       )
 
     /**
+     * One row per subagent waited on, in the `space` rows left under the band: its mark, its row text, and what it is doing now,
+     * dim and cut first. Those that do not fit are counted: the finished ones on a `✓ N done` row, the running ones on a `+N more` row.
+     */
+    const agentRowsOf = (runs: readonly AgentRun[], space: number, now: number) => {
+      const { shown, doneFolded, moreFolded } = foldAgents(runs, space)
+      const narrow = tier === 'narrow'
+      const out: JSX.Element[] = []
+      const fold = (key: string, text: string) =>
+        icon === null ? (
+          <Text key={key} dimColor wrap="truncate-end">
+            {text}
+          </Text>
+        ) : (
+          <Text key={key} size="footnote" dimColor wrap="truncate-end">
+            {text.trim()}
+          </Text>
+        )
+      if (doneFolded > 0) out.push(fold('agents-done', `  ✓ ${doneFolded} done`))
+      for (const run of shown) {
+        const line = agentLine(run, { now, eta: config.eta, narrow })
+        const color: Color = line.state === 'running' ? 'claude' : line.state === 'answer' ? 'success' : line.state === 'aborted' ? 'warning' : 'error'
+        const activity = line.activity === null ? null : ` ↳ ${line.activity}`
+        if (icon === null) {
+          const glyph = line.state === 'running' ? '●' : line.state === 'answer' ? '✓' : line.state === 'aborted' ? '■' : '✗'
+          out.push(
+            <Text key={`agent-${run.id}`} wrap="truncate-end">
+              <Text color={color}>{`  ${glyph} `}</Text>
+              <Text bold={line.state === 'running'} dimColor={line.state !== 'running'}>
+                {line.text}
+              </Text>
+              {activity !== null && <Text dimColor>{activity}</Text>}
+            </Text>,
+          )
+        } else {
+          const name: IconName = line.state === 'running' ? 'active' : line.state === 'answer' ? 'done' : line.state === 'aborted' ? 'stopped' : 'failed'
+          out.push(
+            <Box key={`agent-row-${run.id}`} flexDirection="row" alignItems="center" columnGap="xs" width="100%">
+              {icon(`agent-icon-${run.id}`, name, color, ICON_PX)}
+              <Box flexShrink={1}>
+                <Text weight={line.state === 'running' ? 'semibold' : undefined} dimColor={line.state !== 'running'} wrap="truncate-end">
+                  {line.text}
+                  {activity !== null && <Text size="footnote" dimColor>{activity}</Text>}
+                </Text>
+              </Box>
+            </Box>,
+          )
+        }
+      }
+      if (moreFolded > 0) out.push(fold('agents-more', `    +${moreFolded} more`))
+      return out
+    }
+
+    /**
      * A step list in the `space` rows left under the band, at most `MAX_TASK_ROWS` of them until a cut-off count is pressed, keeping
      * the active step in view. The steps cut off above it are counted on a `+N done` row before it, those below on a `+N more` row
      * after it; either opens the whole list, which a `show fewer` row folds again. A row with a trail (its estimate) ends with it. On
@@ -1949,6 +1996,7 @@ export const register: Register = (on, options) => {
           <Box key="bar-row" flexDirection="row" width={marks.rowWidth} flexShrink={0}>
             {marks.bar(BAR_KEY, barWidth, wave.fill, t, ACCENT, { shimmer: true, label, labelColor: ACCENT.base })}
           </Box>
+          {agentRowsOf(wave.runs, maxRows - 2, now)}
         </Box>
       )
     }
@@ -2040,7 +2088,9 @@ export const register: Register = (on, options) => {
       ]
       rows.push(...detailRowsOf([...statRows.drawn, counts.alert ?? false], src, maxRows - rows.length - 1))
 
-      if (l.running.length > 1) {
+      if (wait !== null) {
+        rows.push(...agentRowsOf(wait.runs, maxRows - rows.length - 1, now))
+      } else if (l.running.length > 1) {
         rows.push(runningRow(`${plural(l.running.length, 'call')} running: ${l.running.map(r => r.label).join(', ')}`))
       } else if (current !== undefined && l.lastActivity !== null) {
         rows.push(runningRow(l.lastActivity))
@@ -2228,6 +2278,8 @@ export const register: Register = (on, options) => {
         <Box key="bar-row" flexDirection="row" width={marks.rowWidth} flexShrink={0}>
           {marks.bar(BAR_KEY, barWidth, barProgress, t, palette, { shimmer: isEasing || isCounting, label, labelColor: isUp ? WARN.base : palette.base })}
         </Box>
+        {/* Still waiting, the subagents come before the ledger: they are what the turn is waiting on. */}
+        {wait !== null && agentRowsOf(wait.runs, maxRows - 2 - ledger.length, now)}
         {ledger}
       </Box>
     )

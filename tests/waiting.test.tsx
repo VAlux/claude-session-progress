@@ -429,3 +429,38 @@ test('a round that lands while the turn is still ending is counted too', async (
   await clock.advance(2_000)
   expect(has(await seen($, 'terminal', false), /\$1\.00 /)).toBe(true)
 })
+
+test('the wait lists each subagent with what it is doing', async ($, on) => {
+  const { clock } = await waitingTurn($, on, 3)
+  await round($, 1, 'a1')
+  await report($, { left: [{ do: 'rework the cache', size: 'l' }] }, 'a1')
+  await clock.advance(1_000)
+  const shown = await seen($, 'terminal')
+  expect(has(shown, /Task 1 · general-purpose · 0\/1 items.*left/)).toBe(true)
+  expect(has(shown, /Task 2 · general-purpose · \d+ calls?/)).toBe(true)
+  expect(has(shown, /Task 3/)).toBe(true)
+})
+
+test("a finished subagent's row says how long it took", async ($, on) => {
+  const { clock } = await waitingTurn($, on, 2)
+  await $.turn.complete(done('a1', 40_000, 'a1'))
+  await clock.advance(1_000)
+  expect(has(await seen($, 'terminal'), /Task 1.*took/)).toBe(true)
+})
+
+test('the band after the turn lists the background subagents still running', async ($, on) => {
+  const { clock } = await waitingTurn($, on, 2, true)
+  await $.turn.complete(done('t1', 60_000))
+  await clock.advance(1_000)
+  const shown = await seen($, 'desktop', false)
+  expect(has(shown, /Task 1 · general-purpose/)).toBe(true)
+  expect(has(shown, /Task 2 · general-purpose/)).toBe(true)
+})
+
+test('with the countdown off, no subagent row names a time left', { options: { eta: 'off' } }, async ($, on) => {
+  const { clock } = await waitingTurn($, on, 2)
+  await clock.advance(1_000)
+  const shown = await seen($, 'terminal')
+  expect(has(shown, /Task 1 · general-purpose/)).toBe(true)
+  expect(has(shown, /left/)).toBe(false)
+})
