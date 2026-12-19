@@ -144,3 +144,25 @@ test("a subagent's indeterminate bar carries no clock of its own", async ($, on)
   expect(clocks.length, 'the head row shows the clock').toBeGreaterThan(0)
   expect(rasterText(String(bar?.props.cells)), 'the bar does not repeat it').not.toMatch(/\d+s/)
 })
+
+test("a subagent's long description is cut in its head row, and its clock keeps its width", async ($, on) => {
+  engineBottom(on)
+  const clock = mock.clock(on, { now: 1_000_000 })
+  await $.turn.start({ text: 'build it', turnId: 't1' })
+  await $.tool.call({ tool: 'Agent', description: 'Implement Task 7: Why these topics, in full', prompt: 'Do it.', subagent_type: 'general-purpose' })
+  await inAgent($, 'a1', { tool: 'Bash', command: 'cd /Users/someone/projects/pieria; git stash; git checkout main; git pull --rebase' })
+  await clock.advance(76_000)
+  const ui = await $.ui.mount({
+    plugin: PLUGIN,
+    surface: 'terminal',
+    component: 'AbovePrompt',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: true, maxRows: 20, bodyColumns: 80, scroll: { offset: 0, bodyRows: 20 }, view: { agentId: 'a1' } },
+  })
+  const head = await ui.find({ key: 'head-row' })
+  await ui.unmount()
+  const meta = (head?.children ?? []).at(-1) as { type: string; props: Record<string, unknown>; text?: string } | undefined
+  expect(meta?.type, 'the meta sits in a box of its own').toBe('Box')
+  expect(meta?.props.flexShrink, 'the title is cut before the meta wraps').toBe(0)
+  expect(JSON.stringify(meta)).toContain('Implement Task 7: Why these top…')
+  expect(JSON.stringify(meta)).toMatch(/1m 16s/)
+})

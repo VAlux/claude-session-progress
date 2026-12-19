@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { Color, Elements, EngineInterface, Register, Timer } from 'claude-code'
 
 import type { AgentRun, Detail, Dollars, EtaPending, EtaTurn, Live, PlanChange, Spread, StatKind, Summary, Task, TaskStatus, Totals } from '../types'
-import { agentLine, agentList, foldAgents, planProgress, stepWindow } from './agents'
+import { agentLine, agentList, agentName, foldAgents, planProgress, stepWindow } from './agents'
 import {
   ICONS,
   changedFiles,
@@ -1510,7 +1510,12 @@ export const register: Register = (on, options) => {
               </Text>
             )}
           </Box>
-          {meta !== null && <Text dimColor>{meta}</Text>}
+          {/* The meta keeps its width and a cell from the title: the title is what gets cut, never the clock wrapped under it. */}
+          {meta !== null && (
+            <Box flexShrink={0} marginLeft={1}>
+              <Text dimColor>{meta}</Text>
+            </Box>
+          )}
         </Box>
       ) : (
         <Box key="head-row" flexDirection="row" justifyContent="space-between" alignItems="center" width="100%" columnGap={2}>
@@ -1521,9 +1526,11 @@ export const register: Register = (on, options) => {
             </Text>
           </Box>
           {meta !== null && (
-            <Text size="footnote" dimColor tabular>
-              {meta}
-            </Text>
+            <Box flexShrink={0}>
+              <Text size="footnote" dimColor tabular>
+                {meta}
+              </Text>
+            </Box>
           )}
         </Box>
       )
@@ -2146,7 +2153,7 @@ export const register: Register = (on, options) => {
           color,
           tier === 'narrow'
             ? duration(elapsed)
-            : `${run.description ?? run.type ?? 'subagent'} · ${list.length > 0 ? `${doneCount}/${list.length} ${usesWork ? 'items' : 'tasks'} · ` : ''}${duration(elapsed)}`,
+            : `${agentName(run)} · ${list.length > 0 ? `${doneCount}/${list.length} ${usesWork ? 'items' : 'tasks'} · ` : ''}${duration(elapsed)}`,
           true,
           counts.alert,
         ),

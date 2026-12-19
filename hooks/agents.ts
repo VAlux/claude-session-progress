@@ -44,6 +44,9 @@ const part = (text: string, tone: AgentTone): AgentPart => ({ text, tone })
 
 const cut = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`)
 
+/** A subagent's name as its rows and its own band's head show it: its description, else its type, cut to `MAX_NAME`. */
+export const agentName = (run: AgentRun) => cut(run.description ?? run.type ?? 'subagent', MAX_NAME)
+
 const stateOf = (run: AgentRun): AgentState => (run.finishedAt === null ? 'running' : run.reason === 'answer' ? 'answer' : run.reason === 'aborted' ? 'aborted' : 'error')
 
 /**
@@ -78,7 +81,7 @@ export function stepWindow(list: readonly Task[], room: number): { start: number
 export function agentLine(run: AgentRun, o: { now: number; eta: boolean; narrow: boolean }): AgentLine {
   const state = stateOf(run)
   const isRunning = state === 'running'
-  const groups: AgentPart[][] = [[part(cut(run.description ?? run.type ?? 'subagent', MAX_NAME), 'name')]]
+  const groups: AgentPart[][] = [[part(agentName(run), 'name')]]
   if (!o.narrow && run.description !== null && run.type !== null) groups.push([part(run.type, 'meta')])
 
   const { list, unit } = agentList(run, o.eta)
