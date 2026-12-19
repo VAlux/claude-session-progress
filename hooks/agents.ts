@@ -47,6 +47,31 @@ const cut = (text: string, max: number) => (text.length <= max ? text : `${text.
 const stateOf = (run: AgentRun): AgentState => (run.finishedAt === null ? 'running' : run.reason === 'answer' ? 'answer' : run.reason === 'aborted' ? 'aborted' : 'error')
 
 /**
+ * A subagent's steps, as its own band lists them: its task list, else (with the countdown on) the items it reported.
+ */
+export function agentList(run: AgentRun, eta: boolean): { list: Task[]; unit: 'items' | 'tasks' } {
+  const work = eta ? (run.eta?.work ?? null) : null
+  return work !== null && run.tasks.length === 0 ? { list: workTasks(work), unit: 'items' } : { list: run.tasks, unit: 'tasks' }
+}
+
+/**
+ * The steps of `list` that fit `room` rows, keeping the step in progress in view: from just before the first unfinished one, or the
+ * last ones when all are done. Cut off on both sides, it gives up a row, so its two counts take no more rows than one would.
+ */
+export function stepWindow(list: readonly Task[], room: number): { start: number; count: number; above: number; below: number } {
+  if (list.length === 0 || room <= 0) return { start: 0, count: 0, above: 0, below: 0 }
+  const open = list.findIndex(task => task.status !== 'completed')
+  const firstOpen = open === -1 ? list.length : open
+  let start = Math.max(0, Math.min(firstOpen - 1, list.length - room))
+  let count = Math.min(room, list.length)
+  if (start > 0 && start + count < list.length && count > 1) {
+    count -= 1
+    if (firstOpen >= start + count) start = firstOpen - count + 1
+  }
+  return { start, count, above: start, below: list.length - start - count }
+}
+
+/**
  * A subagent's row: its name (and type, full width); how far its task list or reported items have got, with a mini bar; then its
  * countdown while it runs and has one, else its calls and time. Narrow, it keeps the name and the countdown or time alone.
  */
@@ -56,14 +81,12 @@ export function agentLine(run: AgentRun, o: { now: number; eta: boolean; narrow:
   const groups: AgentPart[][] = [[part(cut(run.description ?? run.type ?? 'subagent', MAX_NAME), 'name')]]
   if (!o.narrow && run.description !== null && run.type !== null) groups.push([part(run.type, 'meta')])
 
-  const work = o.eta ? (run.eta?.work ?? null) : null
-  const usesWork = work !== null && run.tasks.length === 0
-  const list = usesWork ? workTasks(work) : run.tasks
+  const { list, unit } = agentList(run, o.eta)
   if (!o.narrow && list.length > 0) {
     const done = list.filter(task => task.status === 'completed').length
     // The bar shows the count beside it, so the two never disagree; an answer is the whole of it, as the subagent's own band fills.
     const fill = state === 'answer' ? 1 : done / list.length
-    const progress = [part(`${done}/${list.length}`, 'value'), part(` ${usesWork ? 'items' : 'tasks'}`, 'unit')]
+    const progress = [part(`${done}/${list.length}`, 'value'), part(` ${unit}`, 'unit')]
     const on = filledCells(fill, MINI_CELLS)
     progress.push(part(' ', 'unit'))
     if (on > 0) progress.push(part('▰'.repeat(on), 'barOn'))
@@ -86,16 +109,29 @@ export function agentLine(run: AgentRun, o: { now: number; eta: boolean; narrow:
 
 /**
  * The runs that fit `room` rows, in dispatch order. When they do not all fit, the finished ones fold into one count; when the running
- * ones still do not fit, the last of them fold into another.
+ * ones still do not fit, the last of them fold into another. The run `keep` names (the one whose steps are open) is always shown: the
+ * others fold into the rows it leaves.
  */
-export function foldAgents(runs: readonly AgentRun[], room: number): { shown: AgentRun[]; doneFolded: number; moreFolded: number } {
+export function foldAgents(
+  runs: readonly AgentRun[],
+  room: number,
+  keep: string | null = null,
+): { shown: AgentRun[]; doneFolded: number; moreFolded: number } {
   if (room <= 0) return { shown: [], doneFolded: 0, moreFolded: 0 }
+  const kept = keep === null ? undefined : runs.find(run => run.id === keep)
+  if (kept !== undefined) {
+    const rest = foldAgents(
+      runs.filter(run => run !== kept),
+      room - 1,
+    )
+    return { ...rest, shown: [...rest.shown, kept].sort((a, b) => a.startedAt - b.startedAt) }
+  }
   const ordered = [...runs].sort((a, b) => a.startedAt - b.startedAt)
   if (ordered.length <= room) return { shown: ordered, doneFolded: 0, moreFolded: 0 }
   const running = ordered.filter(run => run.finishedAt === null)
   const doneFolded = ordered.length - running.length
   const slots = doneFolded > 0 ? room - 1 : room
   if (running.length <= slots) return { shown: running, doneFolded, moreFolded: 0 }
-  const keep = Math.max(0, slots - 1)
-  return { shown: running.slice(0, keep), doneFolded, moreFolded: running.length - keep }
+  const fits = Math.max(0, slots - 1)
+  return { shown: running.slice(0, fits), doneFolded, moreFolded: running.length - fits }
 }

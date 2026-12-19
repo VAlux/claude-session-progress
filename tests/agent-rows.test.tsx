@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { AgentRun } from '../types'
-import { agentLine, foldAgents, MAX_NAME, miniBar } from '../hooks/agents'
+import { agentLine, agentList, foldAgents, MAX_NAME, miniBar, stepWindow } from '../hooks/agents'
 import { freshEta } from '../hooks/eta'
 
 const NOW = 1_000_000
@@ -171,4 +171,59 @@ test('the mini bar fills by the items done, as its count says, not by how far it
   expect(line.text).toBe('Write migration · general-purpose · 2/6 items ▰▰▱▱▱▱ · ~2m left')
   const behind = agentLine({ ...ahead, eta: { ...ahead.eta!, fill: 0.05 } }, full)
   expect(toned(behind, 'barOn')).toEqual(['▰▰'])
+})
+
+/** `n` steps, the ones before `active` done, the one at `active` in progress. */
+const steps = (n: number, active: number) =>
+  Array.from({ length: n }, (_, i) => ({
+    id: String(i + 1),
+    subject: `Step ${i + 1}`,
+    status: i < active ? ('completed' as const) : i === active ? ('in_progress' as const) : ('pending' as const),
+  }))
+
+test('the step window keeps the step in progress in view, just after the last one done', () => {
+  expect(stepWindow(steps(3, 1), 5)).toEqual({ start: 0, count: 3, above: 0, below: 0 })
+  expect(stepWindow(steps(12, 0), 5)).toEqual({ start: 0, count: 5, above: 0, below: 7 })
+  expect(stepWindow(steps(12, 11), 5)).toEqual({ start: 7, count: 5, above: 7, below: 0 })
+})
+
+test('a window cut on both sides gives up a row, and a list all done shows its last steps', () => {
+  expect(stepWindow(steps(12, 5), 5)).toEqual({ start: 4, count: 4, above: 4, below: 4 })
+  expect(stepWindow(steps(12, 12), 5)).toEqual({ start: 7, count: 5, above: 7, below: 0 })
+})
+
+test('a window with no room, or a list with no steps, shows none', () => {
+  expect(stepWindow(steps(4, 1), 0).count).toBe(0)
+  expect(stepWindow([], 5).count).toBe(0)
+})
+
+test("a subagent's list is its task list, else its reported items with the countdown on", () => {
+  const tasks = [{ id: '1', subject: 'one', status: 'pending' as const }]
+  expect(agentList(reporting({ tasks }), true)).toEqual({ list: tasks, unit: 'tasks' })
+  const items = agentList(reporting(), true)
+  expect(items.unit).toBe('items')
+  expect(items.list.map(t => t.subject)).toEqual(['a', 'b', 'c', 'd', 'e', 'f'])
+  expect(agentList(reporting(), false).list).toEqual([])
+})
+
+test('a kept run is always shown, in dispatch order, and the others fold around it', () => {
+  const finished = (id: string, at: number) => run({ id, startedAt: at, finishedAt: NOW, reason: 'answer' })
+  const running = (id: string, at: number) => run({ id, startedAt: at })
+  const runs = [running('r3', 5), finished('d1', 1), running('r1', 3), finished('d2', 2), running('r2', 4)]
+
+  expect(foldAgents(runs, 5, 'd1').shown.map(r => r.id)).toEqual(['d1', 'd2', 'r1', 'r2', 'r3'])
+
+  const kept = foldAgents(runs, 4, 'd1')
+  expect(kept.shown.map(r => r.id)).toEqual(['d1', 'r1'])
+  expect(kept.doneFolded).toBe(1)
+  expect(kept.moreFolded).toBe(2)
+
+  const last = foldAgents(runs, 3, 'r3')
+  expect(last.shown.map(r => r.id)).toEqual(['r3'])
+  expect(last.doneFolded).toBe(2)
+  expect(last.moreFolded).toBe(2)
+
+  expect(foldAgents(runs, 1, 'r2').shown.map(r => r.id)).toEqual(['r2'])
+  expect(foldAgents(runs, 0, 'r2').shown).toEqual([])
+  expect(foldAgents(runs, 3, 'gone').shown.map(r => r.id)).toEqual(['r1'])
 })

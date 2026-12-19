@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { Color, Elements, EngineInterface, Register, Timer } from 'claude-code'
 
 import type { AgentRun, Detail, Dollars, EtaPending, EtaTurn, Live, PlanChange, Spread, StatKind, Summary, Task, TaskStatus, Totals } from '../types'
-import { agentLine, foldAgents, planProgress } from './agents'
+import { agentLine, agentList, foldAgents, planProgress, stepWindow } from './agents'
 import {
   ICONS,
   changedFiles,
@@ -1603,20 +1603,9 @@ export const register: Register = (on, options) => {
       const canFold = isAllSteps && list.length > MAX_TASK_ROWS
       // Open, the list keeps a row for its `show fewer`.
       const room = canFold ? space - 1 : Math.min(MAX_TASK_ROWS, space)
-      if (list.length === 0 || room <= 0) return out
-      // Keep the active task in view: start from just before the first unfinished one, or show the last ones when all are done.
-      const open = list.findIndex(task => task.status !== 'completed')
-      const firstOpen = open === -1 ? list.length : open
-      let start = Math.max(0, Math.min(firstOpen - 1, list.length - room))
-      let count = Math.min(room, list.length)
-      // Cut off on both sides, the list gives up a row so its two counts take no more rows than one would, still showing the active one.
-      if (start > 0 && start + count < list.length && count > 1) {
-        count -= 1
-        if (firstOpen >= start + count) start = firstOpen - count + 1
-      }
+      const { start, count, above, below } = stepWindow(list, room)
+      if (count === 0) return out
       const visible = list.slice(start, start + count)
-      const above = start
-      const below = list.length - start - visible.length
       const overflow = (key: 'earlier' | 'more', text: string) => {
         const shown = isAllSteps ? text : icon === null ? `${text} ▸ show all` : `${text} · Show all`
         const label =
