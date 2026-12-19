@@ -622,3 +622,74 @@ test("terminal: the open subagent's step in progress breathes in the frame loop"
   expect(taken['agent-step-breath-a1'] ?? 0).toBeGreaterThan(0)
   expect(taken['agent-ping-a1'] ?? 0).toBeGreaterThan(0)
 })
+
+/** The engine's word on each agent, as `$.agent.list()` gives it: the test sets it as the subagents go. */
+function engineStatuses(on: On, statuses: Record<string, string>) {
+  on('agent.list', () => ({ value: Object.entries(statuses).map(([id, status]) => ({ id, status })) }) as never)
+}
+
+/** The store, and the engine's word on each agent: for `waitingTurn`, which registers them before its first call. */
+const withStatuses = (statuses: Record<string, string>) => (on: On) => {
+  mock.store(on)
+  engineStatuses(on, statuses)
+}
+
+/** What a subagent's own band shows in its transcript. */
+async function transcriptOf($: Engine, agentId: string) {
+  const ui = await $.ui.mount({
+    plugin: PLUGIN,
+    surface: 'terminal',
+    component: 'AbovePrompt',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 30, bodyColumns: 100, scroll: { offset: 0, bodyRows: 30 }, view: { agentId } },
+  })
+  const texts = (await ui.findAll({})).map(el => el.text)
+  await ui.unmount()
+  return { all: texts }
+}
+
+test('a subagent whose turn ends while its background shell runs is still at work, not complete', async ($, on) => {
+  const statuses: Record<string, string> = { a1: 'running' }
+  const { clock } = await waitingTurn($, on, 1, false, undefined, withStatuses(statuses))
+  await round($, 1, 'a1')
+  await report($, { left: [{ do: 'Run the full suite', size: 'm' }, { do: 'Report and commit', size: 's' }] }, 'a1')
+  statuses.a1 = 'waiting'
+  await $.turn.complete(done('a1-turn', 40_000, 'a1'))
+  await clock.advance(2_000)
+
+  const own = await transcriptOf($, 'a1')
+  expect(has(own, /Subagent complete/), own.all.join(' | ')).toBe(false)
+  expect(has(own, /Waiting on background work/)).toBe(true)
+  const row = await seen($, 'terminal')
+  expect(has(row, /Waiting for 1 subagent/), row.all.join(' | ')).toBe(true)
+  expect(has(row, /Task 1.*took/)).toBe(false)
+  // Its bar keeps moving between redraws.
+  expect((await framesOf($, clock, { agentId: 'a1' }))['agent-bar'] ?? 0).toBeGreaterThan(7)
+
+  // The shell ends and the engine lets the subagent go: the band ends it on its next tick.
+  statuses.a1 = 'completed'
+  await clock.advance(1_000)
+  expect(has(await transcriptOf($, 'a1'), /Subagent complete/)).toBe(true)
+})
+
+test('a held subagent that resumes and answers again is complete then', async ($, on) => {
+  const statuses: Record<string, string> = { a1: 'waiting' }
+  const { clock } = await waitingTurn($, on, 1, false, undefined, withStatuses(statuses))
+  await round($, 1, 'a1')
+  await $.turn.complete(done('a1-turn', 40_000, 'a1'))
+  await clock.advance(1_000)
+  // The shell's end wakes it: a new turn, a call, an answer.
+  await $.turn.start({ text: 'shell done', turnId: 'a1-turn-2', agentId: 'a1' } as never)
+  await $.tool.call({ tool: 'Read', file_path: 'a.ts', tool_use_id: 'r1', agentId: 'a1' } as never)
+  statuses.a1 = 'completed'
+  await $.turn.complete(done('a1-turn-2', 20_000, 'a1'))
+  await clock.advance(1_000)
+  expect(has(await transcriptOf($, 'a1'), /Subagent complete/)).toBe(true)
+  expect(has(await seen($, 'terminal'), /Waiting on background work/)).toBe(false)
+})
+
+test('a subagent the engine says ended is complete at once', async ($, on) => {
+  const { clock } = await waitingTurn($, on, 2, false, undefined, withStatuses({ a1: 'completed', a2: 'running' }))
+  await $.turn.complete(done('a1-turn', 40_000, 'a1'))
+  await clock.advance(500)
+  expect(has(await seen($, 'terminal'), /Task 1.*took/)).toBe(true)
+})

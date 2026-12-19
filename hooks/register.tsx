@@ -472,8 +472,86 @@ async function countLate($: Dollar, counted: Live, last: Live) {
 
 const ENDED: Record<string, Summary['reason']> = { completed: 'answer', failed: 'error', killed: 'aborted' }
 
+/** The engine's word on each agent loop (`running`, `waiting`, `completed`, ...), by id; null when it gives none. */
+async function engineStatuses($: Dollar): Promise<Map<string, string> | null> {
+  try {
+    return new Map((await $.agent.list()).map(a => [a.id, a.status]))
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Where the engine still holds a subagent whose turn answered: on background work it owns (`waiting`), or not yet past its turn's end
+ * (`running`), whichever it says first.
+ */
+const HELD = new Set(['waiting', 'running'])
+
+/** A held subagent's activity: its turn is over, and it goes on when its background work ends. */
+const WAITING_ON_BACKGROUND = 'Waiting on background work'
+
+/** A held run let go, as its new turn starts: no longer held, nor said to be waiting. */
+function letGo({ held: _held, ...run }: AgentRun): AgentRun {
+  return run.lastActivity === WAITING_ON_BACKGROUND ? { ...run, lastActivity: null } : run
+}
+
+/**
+ * Ends a subagent's run at `now`: its open item learned and its samples written, the band's wait eased on to its next share or its
+ * finish, and the wait closed once none of the main loop's subagents runs.
+ */
+async function endAgent($: Dollar, id: string, now: number, durationMs: number, reason: Summary['reason']) {
+  const endedRun = (await read($, agents)).find(run => run.id === id)
+  // An item still listed when the subagent answered was in progress until its closing round: learned with the rest.
+  const endedDetail = detailOf(endedRun)
+  const learned =
+    endedRun?.eta === undefined || reason !== 'answer'
+      ? endedRun?.eta
+      : learnOpenTop(endedRun.eta, closingAt(endedDetail), paceOf(endedDetail, endedRun.eta.runs), history.sizes)
+  const ended = endedRun === undefined || learned === undefined ? undefined : withSamples(learned, endedDetail, true)
+  await updateAgent($, id, now, ({ held: _held, ...run }) => ({
+    ...run,
+    finishedAt: now,
+    durationMs,
+    reason,
+    running: [],
+    // Its open item, learned now, stays learned: a message sent to it later starts from there.
+    ...(ended === undefined ? {} : { eta: { ...ended, pending: emptyPending() } }),
+  }))
+  if (ended !== undefined) await flush($, ended.pending, reason === 'aborted', null)
+  if ((await read($, live)) === null && !(await read($, agents)).some(isRunning)) stopTicking()
+  // A turn that ended waiting: the bar eases on to the next share done, or to its finish once nothing is left.
+  const sum = await read($, summary)
+  const since = (await read($, waitSince)) ?? sum?.startedAt
+  if ((await read($, live)) === null && sum !== null && sum.reason === 'answer' && since !== undefined) {
+    const wait = waitOf(await read($, agents), since, true)
+    if (wait === null || wait.total > 1) {
+      scene.palette = wait === null ? DONE : ACCENT
+      scene.target = wait === null ? 1 : wait.fill
+      scene.finishFrom = scene.shown
+      scene.finishFrames = 0
+      scene.isFinishing = true
+      startFrames($)
+    }
+  }
+  if (!(await read($, agents)).some(run => run.dispatchedByMain && isRunning(run))) await update($, waitSince, () => null)
+}
+
+/** Ends each held subagent the engine has let go, at the end of the turn that answered; one it still holds runs on. */
+async function settleHeld($: Dollar) {
+  const held = (await read($, agents)).filter(run => isRunning(run) && run.held !== undefined)
+  if (held.length === 0) return
+  const statuses = await engineStatuses($)
+  if (statuses === null) return
+  for (const run of held) {
+    const status = statuses.get(run.id)
+    if (status !== undefined && HELD.has(status)) continue
+    await endAgent($, run.id, run.held!.at, run.held!.durationMs, ENDED[status ?? ''] ?? 'answer')
+  }
+}
+
 /** Marks the runs the engine says have ended, for an agent whose own end the band missed. */
 async function reconcileAgents($: Dollar) {
+  await settleHeld($)
   let known: { id: string; status: string }[]
   try {
     known = await $.agent.list()
@@ -783,6 +861,7 @@ function startTicking($: Dollar) {
       return { ...l, isLong: true }
     })
     if (becameLong) startFrames($)
+    await settleHeld($).catch(() => {})
     // A failure in the estimator must not skip the tick below, or the band's clock would freeze.
     await refreshEta($, now).catch(() => {})
     await update($, tick, n => n + 1)
@@ -979,8 +1058,12 @@ export const register: Register = (on, options) => {
   }).catch(($, e, next) => next(e))
 
   on('turn.start', async ($, e, next) => {
-    // A subagent's turn is its own run's, which its first event starts: the main turn goes on.
-    if (e.agentId !== undefined) return next(e)
+    // A subagent's turn is its own run's, which its first event starts: the main turn goes on. A held one is let go: it works again.
+    if (e.agentId !== undefined) {
+      const id = e.agentId
+      await update($, agents, list => list.map(run => (run.id === id && run.held !== undefined ? letGo(run) : run)))
+      return next(e)
+    }
     const now = await $.clock.now()
     underway.delete(MAIN_LOOP)
     await update($, summary, () => null)
@@ -1096,7 +1179,7 @@ export const register: Register = (on, options) => {
     }
 
     if (agentId !== undefined) {
-      await updateAgent($, agentId, now, run => ({
+      await updateAgent($, agentId, now, ({ held: _held, ...run }) => ({
         ...run,
         finishedAt: null,
         reason: null,
@@ -1236,40 +1319,18 @@ export const register: Register = (on, options) => {
   on('turn.complete', async ($, e, next) => {
     if (e.agentId !== undefined) {
       const now = await $.clock.now()
-      const endedRun = (await read($, agents)).find(run => run.id === e.agentId)
-      // An item still listed when the subagent answered was in progress until its closing round: learned with the rest.
-      const endedDetail = detailOf(endedRun)
-      const learned =
-        endedRun?.eta === undefined || e.reason !== 'answer'
-          ? endedRun?.eta
-          : learnOpenTop(endedRun.eta, closingAt(endedDetail), paceOf(endedDetail, endedRun.eta.runs), history.sizes)
-      const ended = endedRun === undefined || learned === undefined ? undefined : withSamples(learned, endedDetail, true)
-      await updateAgent($, e.agentId, now, run => ({
-        ...run,
-        finishedAt: now,
-        durationMs: e.durationMs,
-        reason: e.reason,
-        running: [],
-        // Its open item, learned now, stays learned: a message sent to it later starts from there.
-        ...(ended === undefined ? {} : { eta: { ...ended, pending: emptyPending() } }),
-      }))
-      if (ended !== undefined) await flush($, ended.pending, e.reason === 'aborted', null)
-      if ((await read($, live)) === null && !(await read($, agents)).some(isRunning)) stopTicking()
-      // A turn that ended waiting: the bar eases on to the next share done, or to its finish once nothing is left.
-      const sum = await read($, summary)
-      const since = (await read($, waitSince)) ?? sum?.startedAt
-      if ((await read($, live)) === null && sum !== null && sum.reason === 'answer' && since !== undefined) {
-        const wait = waitOf(await read($, agents), since, true)
-        if (wait === null || wait.total > 1) {
-          scene.palette = wait === null ? DONE : ACCENT
-          scene.target = wait === null ? 1 : wait.fill
-          scene.finishFrom = scene.shown
-          scene.finishFrames = 0
-          scene.isFinishing = true
-          startFrames($)
-        }
+      // Answered while the engine still holds it on background work it owns (a shell, say): it goes on once that work ends.
+      if (e.reason === 'answer' && HELD.has((await engineStatuses($))?.get(e.agentId) ?? '')) {
+        await updateAgent($, e.agentId, now, run => ({
+          ...run,
+          running: [],
+          lastActivity: WAITING_ON_BACKGROUND,
+          held: { at: now, durationMs: e.durationMs },
+        }))
+        startTicking($)
+        return next(e)
       }
-      if (!(await read($, agents)).some(run => run.dispatchedByMain && isRunning(run))) await update($, waitSince, () => null)
+      await endAgent($, e.agentId, now, e.durationMs, e.reason)
       return next(e)
     }
     await reconcileAgents($)

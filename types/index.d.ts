@@ -278,6 +278,11 @@ export type AgentRun = {
   tasks: Task[]
   /** Its countdown, with the countdown on. Absent on a run kept from before it existed. */
   eta?: EtaTurn
+  /**
+   * Set while its turn has answered but the engine holds it on background work it owns (a shell, say): when that turn ended and
+   * how long it took, for its end once the engine lets it go. It is still running meanwhile; a new turn of it clears this.
+   */
+  held?: { at: number; durationMs: number }
 }
 
 export type Totals = { turns: number; longTurns: number; totalMs: number; toolCalls: number; tokensIn: number; tokensOut: number; cost?: number }
