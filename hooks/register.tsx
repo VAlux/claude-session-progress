@@ -107,6 +107,7 @@ const openStat = atom({ plugin: 'session-progress', key: 'openStat' } as const, 
 const showAll = atom({ plugin: 'session-progress', key: 'showAll' } as const, false)
 const showFolded = atom({ plugin: 'session-progress', key: 'showFolded' } as const, false)
 const showAllSteps = atom({ plugin: 'session-progress', key: 'showAllSteps' } as const, false)
+const openAgent = atom({ plugin: 'session-progress', key: 'openAgent' } as const, null)
 const etaTurn = atom({ plugin: 'session-progress', key: 'eta' } as const, null)
 const waitSince = atom({ plugin: 'session-progress', key: 'waitSince' } as const, null)
 
@@ -310,8 +311,8 @@ const scene = {
   barStill: false,
   // A subagent's band in its transcript: its frames, painted instead of the main band's, `t` (Date.now()) in.
   agentFrame: null as ((t: number) => Frame[]) | null,
-  // The Raster key of the step in progress's breathing mark in the band drawn last, or null when it lists none.
-  breathKey: null as string | null,
+  // The Raster keys of the breathing marks of the steps in progress in the band drawn last: its own list's, an open subagent's.
+  breaths: [] as string[],
   // The running subagents' pinging marks: each Raster key and how far on its ping is.
   pings: [] as { key: string; phase: number }[],
 }
@@ -711,7 +712,7 @@ function paint($: Dollar) {
   if (scene.requestId === null) return
   // A subagent's band in view: the main bar's finish eases on above, out of sight.
   const frames = scene.agentFrame !== null ? scene.agentFrame(t) : mainFrames(t)
-  if (scene.breathKey !== null && scene.isMoving && !scene.isFinishing) frames.push({ key: scene.breathKey, cells: breathCells(t, ACCENT) })
+  if (scene.isMoving && !scene.isFinishing) for (const key of scene.breaths) frames.push({ key, cells: breathCells(t, ACCENT) })
   if (scene.isMoving && !scene.isFinishing) for (const ping of scene.pings) frames.push({ key: ping.key, cells: pingCells(t, ACCENT, ping.phase) })
   for (const frame of frames) $.ui.blit({ requestId: scene.requestId, key: frame.key, cells: frame.cells }).catch(skipFrame)
 }
@@ -746,7 +747,7 @@ function sceneOf($: Dollar, requestId: string | null, look: { isMoving: boolean;
   scene.barStill = look.barStill ?? false
   scene.agentFrame = look.agentFrame ?? null
   // The band's step rows, drawn after this, name it again if they breathe; its subagent rows, theirs if they ping.
-  scene.breathKey = null
+  scene.breaths = []
   scene.pings = []
   if (look.isMoving) startFrames($)
   else if (!scene.isFinishing) stopFrames()
@@ -1396,6 +1397,7 @@ export const register: Register = (on, options) => {
     const isAll = await read($, showAll)
     const isFolded = await read($, showFolded)
     const isAllSteps = await read($, showAllSteps)
+    const openRunId = await read($, openAgent)
     const tier = tierOf(e.props.bodyColumns)
     const marks = e.surface === 'terminal' ? terminalMarks($.ui.resolve(e), width) : desktopMarks($.ui.resolve(e))
     // The desktop's icons; null on the terminal, whose rows keep their glyphs and spacing as they always were.
@@ -1485,9 +1487,23 @@ export const register: Register = (on, options) => {
     /**
      * One row per subagent waited on, in the `space` rows left under the band: its mark, its row text, and what it is doing now,
      * dim and cut first. Those that do not fit are counted: the finished ones on a `✓ N done` row, the running ones on a `+N more` row.
+     * A row with steps is a Button that lists them under it, or folds them again; one is open at a time. Its steps are counted
+     * before the others fold, so those fold first, and the open row itself is never folded away.
      */
     const agentRowsOf = (runs: readonly AgentRun[], space: number, now: number) => {
-      const { shown, doneFolded, moreFolded } = foldAgents(runs, space)
+      const openRun = runs.find(run => run.id === openRunId)
+      const openList = openRun === undefined ? [] : agentList(openRun, config.eta).list
+      const windowRows = (w: ReturnType<typeof stepWindow>) => w.count + (w.above > 0 ? 1 : 0) + (w.below > 0 ? 1 : 0)
+      const wanted = openList.length === 0 ? 0 : windowRows(stepWindow(openList, MAX_TASK_ROWS))
+      const keep = openList.length === 0 ? null : openRunId
+      // The other subagents keep a row at least, their own or a count of them, so none goes uncounted.
+      const room = keep === null ? space : Math.min(space, Math.max(runs.length > 1 ? 2 : 1, space - wanted))
+      const { shown, doneFolded, moreFolded } = foldAgents(runs, room, keep)
+      // The steps get what the rows left, a row fewer at a time until they and their counts fit.
+      const stepSpace = space - shown.length - (doneFolded > 0 ? 1 : 0) - (moreFolded > 0 ? 1 : 0)
+      let stepRoom = Math.min(MAX_TASK_ROWS, stepSpace)
+      let steps = stepWindow(openList, stepRoom)
+      while (stepRoom > 0 && windowRows(steps) > stepSpace) steps = stepWindow(openList, --stepRoom)
       const narrow = tier === 'narrow'
       const out: JSX.Element[] = []
       const fold = (key: string, text: string) =>
@@ -1551,27 +1567,43 @@ export const register: Register = (on, options) => {
           }
         })
         const ping = isLive ? { key: `agent-ping-${run.id}`, phase: PING_STAGGER_MS * pinging++ } : null
+        // The row's text presses, not its mark: a Button holds no Raster. Only a subagent with steps has any to open.
+        const hasSteps = agentList(run, config.eta).list.length > 0
+        const pressable = (text: JSX.Element) =>
+          hasSteps ? (
+            <Button key={`agent-open-${run.id}`} plain onPress={() => void update($, openAgent, now => (now === run.id ? null : run.id))}>
+              {text}
+            </Button>
+          ) : (
+            text
+          )
         if (icon === null && ping !== null) {
           scene.pings.push(ping)
           out.push(
             <Box key={`agent-${run.id}`} flexDirection="row">
               <Text>{'  '}</Text>
               {marks.ping(ping.key, ACCENT, t, ping.phase)}
-              <Text wrap="truncate-end">
-                {' '}
-                {parts}
-                {activity !== null && <Text dimColor>{activity}</Text>}
-              </Text>
+              <Text>{' '}</Text>
+              {pressable(
+                <Text key="row" wrap="truncate-end">
+                  {parts}
+                  {activity !== null && <Text dimColor>{activity}</Text>}
+                </Text>,
+              )}
             </Box>,
           )
         } else if (icon === null) {
           const glyph = line.state === 'answer' ? '✓' : line.state === 'aborted' ? '■' : '✗'
           out.push(
-            <Text key={`agent-${run.id}`} wrap="truncate-end">
+            <Box key={`agent-${run.id}`} flexDirection="row">
               <Text color={color}>{`  ${glyph} `}</Text>
-              {parts}
-              {activity !== null && <Text dimColor>{activity}</Text>}
-            </Text>,
+              {pressable(
+                <Text key="row" wrap="truncate-end">
+                  {parts}
+                  {activity !== null && <Text dimColor>{activity}</Text>}
+                </Text>,
+              )}
+            </Box>,
           )
         } else {
           const name: IconName = line.state === 'running' ? 'active' : line.state === 'answer' ? 'done' : line.state === 'aborted' ? 'stopped' : 'failed'
@@ -1579,16 +1611,82 @@ export const register: Register = (on, options) => {
             <Box key={`agent-row-${run.id}`} flexDirection="row" alignItems="center" columnGap="xs" width="100%">
               {ping !== null ? marks.ping(ping.key, ACCENT, t, ping.phase) : icon(`agent-icon-${run.id}`, name, color, ICON_PX)}
               <Box flexShrink={1}>
-                <Text wrap="truncate-end">
-                  {parts}
-                  {activity !== null && <Text size="footnote" dimColor>{activity}</Text>}
-                </Text>
+                {pressable(
+                  <Text key="row" wrap="truncate-end">
+                    {parts}
+                    {activity !== null && <Text size="footnote" dimColor>{activity}</Text>}
+                  </Text>,
+                )}
               </Box>
             </Box>,
           )
         }
+        if (run.id === keep && steps.count > 0) out.push(...agentStepRows(run.id, openList, steps))
       }
       if (moreFolded > 0) out.push(fold('agents-more', `    +${moreFolded} more`))
+      return out
+    }
+
+    /**
+     * An open subagent's steps under its row, indented a level: the window `w` of `list`, with plain counts for those cut off above
+     * and below. Its step in progress breathes on the terminal, as the band's own does.
+     */
+    const agentStepRows = (id: string, list: readonly Task[], w: ReturnType<typeof stepWindow>) => {
+      const out: JSX.Element[] = []
+      const count = (key: string, text: string) =>
+        icon === null ? (
+          <Text key={key} dimColor wrap="truncate-end">
+            {`      ${text}`}
+          </Text>
+        ) : (
+          <Box key={key} paddingLeft={4}>
+            <Text size="footnote" dimColor wrap="truncate-end">
+              {text}
+            </Text>
+          </Box>
+        )
+      if (w.above > 0) out.push(count(`agent-steps-earlier-${id}`, `+${w.above} done`))
+      for (const task of list.slice(w.start, w.start + w.count)) {
+        const isDone = task.status === 'completed'
+        const isActive = task.status === 'in_progress'
+        const key = `agent-step-${id}-${task.id}`
+        if (icon !== null) {
+          out.push(
+            <Box key={key} flexDirection="row" alignItems="center" columnGap="xs" paddingLeft={2} width="100%">
+              {icon(`${key}-icon`, isDone ? 'done' : isActive ? 'active' : 'pending', isDone ? 'success' : isActive ? 'claude' : undefined, SMALL_ICON_PX)}
+              <Box flexShrink={1}>
+                {isActive ? (
+                  <Text size="footnote" weight="semibold" wrap="truncate-end">
+                    {task.subject}
+                  </Text>
+                ) : (
+                  <Text size="footnote" dimColor wrap="truncate-end">
+                    {task.subject}
+                  </Text>
+                )}
+              </Box>
+            </Box>,
+          )
+        } else if (isActive) {
+          const breathKey = `agent-step-breath-${id}`
+          scene.breaths.push(breathKey)
+          out.push(
+            <Box key={key} flexDirection="row">
+              <Text>{'    '}</Text>
+              {marks.breath(breathKey, ACCENT, Date.now())}
+              <Text wrap="truncate-end">{` ${task.subject}`}</Text>
+            </Box>,
+          )
+        } else {
+          out.push(
+            <Text key={key} wrap="truncate-end" dimColor>
+              <Text color={isDone ? 'success' : 'inactive'}>{isDone ? '    ✓ ' : '    ○ '}</Text>
+              {task.subject}
+            </Text>,
+          )
+        }
+      }
+      if (w.below > 0) out.push(count(`agent-steps-more-${id}`, `+${w.below} more`))
       return out
     }
 
@@ -1659,7 +1757,7 @@ export const register: Register = (on, options) => {
         for (const task of visible) {
           const isDone = task.status === 'completed'
           const isActive = task.status === 'in_progress'
-          if (isActive) scene.breathKey = breath.key
+          if (isActive) scene.breaths.push(breath.key)
           const row = isActive ? (
             <Box key={`task-${task.id}`} flexDirection="row">
               <Text>{'  '}</Text>

@@ -124,7 +124,8 @@ export function foldAgents(
       runs.filter(run => run !== kept),
       room - 1,
     )
-    return { ...rest, shown: [...rest.shown, kept].sort((a, b) => a.startedAt - b.startedAt) }
+    const order = [...runs].sort((a, b) => a.startedAt - b.startedAt)
+    return { ...rest, shown: order.filter(run => run === kept || rest.shown.includes(run)) }
   }
   const ordered = [...runs].sort((a, b) => a.startedAt - b.startedAt)
   if (ordered.length <= room) return { shown: ordered, doneFolded: 0, moreFolded: 0 }

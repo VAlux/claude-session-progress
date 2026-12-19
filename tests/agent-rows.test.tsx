@@ -227,3 +227,8 @@ test('a kept run is always shown, in dispatch order, and the others fold around 
   expect(foldAgents(runs, 0, 'r2').shown).toEqual([])
   expect(foldAgents(runs, 3, 'gone').shown.map(r => r.id)).toEqual(['r1'])
 })
+
+test('a kept run started in the same millisecond as another keeps its place after it', () => {
+  const runs = [run({ id: 'x', startedAt: 7 }), run({ id: 'y', startedAt: 7 })]
+  expect(foldAgents(runs, 2, 'x').shown.map(r => r.id)).toEqual(['x', 'y'])
+})

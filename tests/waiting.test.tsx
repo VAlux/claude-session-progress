@@ -515,3 +515,110 @@ test("desktop: a running subagent's dot is an animated ping", async ($, on) => {
   expect(pings.length).toBe(2)
   expect(String(pings[0]!.props.source).includes('<animate')).toBe(true)
 })
+
+/** Mounts the waiting band on `surface`, `maxRows` tall. */
+const mountWait = ($: Engine, surface: 'terminal' | 'desktop', maxRows = 30) =>
+  $.ui.mount({
+    plugin: PLUGIN,
+    surface,
+    component: 'AbovePrompt',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: true, maxRows, bodyColumns: 120, scroll: { offset: 0, bodyRows: 30 }, view: {} },
+  })
+
+/** Each Text the band draws, in document order, trimmed, with a row's nested parts folded into it. */
+async function rowsOf(ui: Awaited<ReturnType<typeof mountWait>>) {
+  const texts = (await ui.findAll({ type: 'Text' })).map(el => el.text.trim()).filter(text => text !== '')
+  return texts.filter((text, i) => texts.indexOf(text) === i)
+}
+
+const at = (texts: readonly string[], re: RegExp) => texts.findIndex(t => re.test(t))
+
+/** A wait on two subagents: a1 reported three items, a2 nothing. */
+async function waitWithSteps($: Engine, on: On) {
+  const { clock } = await waitingTurn($, on, 2)
+  await round($, 1, 'a1')
+  await report($, { left: [{ do: 'Rework the cache', size: 'm' }, { do: 'Patch the loader', size: 's' }, { do: 'Run the suite', size: 's' }] }, 'a1')
+  await clock.advance(1_000)
+  return clock
+}
+
+for (const surface of ['terminal', 'desktop'] as const) {
+  test(`${surface}: pressing a subagent's row lists its steps under it, and pressing it again folds them`, async ($, on) => {
+    await waitWithSteps($, on)
+    let ui = await mountWait($, surface)
+    const closed = await rowsOf(ui)
+    expect(at(closed, /Patch the loader/), closed.join(' | ')).toBe(-1)
+    await ui.press({ key: 'agent-open-a1' })
+    await ui.unmount()
+
+    ui = await mountWait($, surface)
+    const open = await rowsOf(ui)
+    const row = at(open, /Task 1 · general-purpose/)
+    const step = at(open, /Rework the cache$/)
+    expect(row, open.join(' | ')).toBeGreaterThanOrEqual(0)
+    expect(step).toBeGreaterThan(row)
+    expect(at(open, /Patch the loader$/)).toBeGreaterThan(step)
+    expect(at(open, /Run the suite$/), open.join(' | ')).toBeLessThan(at(open, /Task 2 · general-purpose/))
+    await ui.press({ key: 'agent-open-a1' })
+    await ui.unmount()
+
+    ui = await mountWait($, surface)
+    const folded = await rowsOf(ui)
+    await ui.unmount()
+    expect(at(folded, /Patch the loader/)).toBe(-1)
+  })
+
+  test(`${surface}: a subagent with no steps has no row to press`, async ($, on) => {
+    await waitWithSteps($, on)
+    const ui = await mountWait($, surface)
+    const a1 = await ui.find({ type: 'Button', key: 'agent-open-a1' })
+    const a2 = await ui.find({ type: 'Button', key: 'agent-open-a2' })
+    await ui.unmount()
+    expect(a1).toBeDefined()
+    expect(a2).toBeUndefined()
+  })
+}
+
+test("pressing another subagent's row moves the open list there", async ($, on) => {
+  const clock = await waitWithSteps($, on)
+  await round($, 1, 'a2')
+  await report($, { left: [{ do: 'Write the docs', size: 's' }] }, 'a2')
+  await clock.advance(1_000)
+  let ui = await mountWait($, 'terminal')
+  await ui.press({ key: 'agent-open-a1' })
+  await ui.unmount()
+  ui = await mountWait($, 'terminal')
+  await ui.press({ key: 'agent-open-a2' })
+  await ui.unmount()
+  ui = await mountWait($, 'terminal')
+  const texts = await rowsOf(ui)
+  await ui.unmount()
+  expect(at(texts, /Write the docs$/), texts.join(' | ')).toBeGreaterThan(at(texts, /Task 2 · general-purpose/))
+  expect(at(texts, /Rework the cache/)).toBe(-1)
+})
+
+test('on a short band the open row shows the steps that fit, and the other subagent keeps its row', async ($, on) => {
+  const clock = await waitWithSteps($, on)
+  let ui = await mountWait($, 'terminal')
+  await ui.press({ key: 'agent-open-a1' })
+  await ui.unmount()
+  await clock.advance(500)
+  // With the engine's band below taking two, head, bar and stats leave four rows: the open row, its first step, a count of the rest, and the other subagent.
+  ui = await mountWait($, 'terminal', 10)
+  const texts = await rowsOf(ui)
+  await ui.unmount()
+  const order = [/Task 1 · general-purpose/, /Rework the cache$/, /^\+2 more$/, /Task 2 · general-purpose/].map(re => at(texts, re))
+  expect(order[0], texts.join(' | ')).toBeGreaterThanOrEqual(0)
+  expect(order, texts.join(' | ')).toEqual([...order].sort((a, b) => a - b))
+  expect(at(texts, /Patch the loader/)).toBe(-1)
+})
+
+test("terminal: the open subagent's step in progress breathes in the frame loop", async ($, on) => {
+  const clock = await waitWithSteps($, on)
+  const ui = await mountWait($, 'terminal')
+  await ui.press({ key: 'agent-open-a1' })
+  await ui.unmount()
+  const taken = await framesOf($, clock, {}, true)
+  expect(taken['agent-step-breath-a1'] ?? 0).toBeGreaterThan(0)
+  expect(taken['agent-ping-a1'] ?? 0).toBeGreaterThan(0)
+})

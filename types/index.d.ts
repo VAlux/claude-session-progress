@@ -304,6 +304,8 @@ declare module 'claude-code' {
       showFolded: boolean
       /** The step list shows every step, not the few around the one in progress: set by pressing its `+N done` or `+N more` row. */
       showAllSteps: boolean
+      /** The subagent whose steps are open under its row while Claude waits on subagents: set by pressing its row, cleared by pressing it again. */
+      openAgent: string | null
       /** The main turn's countdown: made at `turn.start`, kept past its end while it waits on subagents. */
       eta: EtaTurn | null
       /**
