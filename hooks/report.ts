@@ -61,10 +61,18 @@ export function etaLine(tools: readonly string[]): string | null {
 }
 
 /** The reminder a turn's call carries once the turn has run a few calls with nothing to count down. */
-export function nudgeLine(calls: number): string {
+export function nudgeLine(calls: number, isAfterPlan = false): string {
   return (
-    `This turn has made ${calls} tool calls with no task list and no report, so the progress display has nothing to count down. ` +
+    `${isAfterPlan ? 'Since the plan was approved, this turn' : 'This turn'} has made ${calls} tool calls with no task list and no report, so the progress display has nothing to count down. ` +
     `If more work is left, report it with ${PROGRESS_TOOL} in your next response, alongside your other tool calls. If you are about to answer, ignore this.`
+  )
+}
+
+/** What a plan's approval carries: the countdown starts over, so Claude is asked for the work left anew. */
+export function planApprovedLine(): string {
+  return (
+    'With the plan approved, the progress display starts over and no longer holds what was reported or finished while planning. ' +
+    `In your next response, alongside your other tool calls, list the steps to implement the plan: in your task list if you keep one, else as \`left\` with ${PROGRESS_TOOL}.`
   )
 }
 

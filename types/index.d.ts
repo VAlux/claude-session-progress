@@ -68,6 +68,8 @@ export type SummaryEta = {
   source?: 'progress' | 'tasks' | 'plan'
   items?: number
   replanned?: Replanned
+  /** How long the turn had run when a plan was approved, which started the estimate over: the times above count from there. Absent without one. */
+  plannedMs?: number
   /** The same for its cost. Absent with no forecast, and on a summary kept from before it existed. */
   cost?: CostVerdict
 }
@@ -87,7 +89,7 @@ export type Rebase = { at: number; from: number; to: number; change: PlanChange 
 
 /** One loop's countdown, the main turn's or a subagent run's, kept whole so every band draws the same fill. */
 export type EtaTurn = {
-  /** When the loop started. */
+  /** When the loop started, or when its plan was approved, which starts the countdown over. */
   startedAt: number
   work: Work | null
   /** The command keys of every `run` item reported this turn, so a finished one's long round stays out of the pace. */
@@ -127,6 +129,11 @@ export type EtaTurn = {
   rebase?: Rebase
   /** The plan changes since the first estimate, for the summary. Absent before the first, and on a turn kept from before it existed. */
   replanned?: Replanned
+  /**
+   * Set when a plan's approval started the countdown over: the round count from which a task list is estimated again, once the round that
+   * may rewrite it is over, and the calls made until then. Absent before one, and on a turn kept from before it existed.
+   */
+  restart?: { round: number; calls: number }
   /** When the last request whose round was sampled started, so a subagent resumed after it answered samples only its later ones. Absent before any was. */
   sampledUntil?: number
   /**

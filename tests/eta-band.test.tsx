@@ -46,6 +46,10 @@ function engineBottom(on: On, usage: () => Record<string, unknown> | null = () =
     if (e.tool === 'Bash' && typeof e.command === 'string' && e.command.startsWith('slow')) await new Promise<void>(resolve => held.push(resolve))
     if (e.tool === 'Bash' && typeof e.command === 'string' && e.command.includes('refused')) return { deny: 'refused' } as never
     if (e.tool === 'Agent') return { result: { agentId: 'a1', agentType: 'general-purpose' } } as never
+    if (String(e.tool) === 'ExitPlanMode') {
+      await new Promise<void>(resolve => held.push(resolve))
+      if ((e as { plan?: unknown }).plan === 'turned down') return { result: 'The user wants changes.', isError: true } as never
+    }
     return { result: e.tool === 'TodoWrite' ? { oldTodos: [], newTodos: e.todos } : 'ok' } as never
   })
   return { release: () => held.splice(0).forEach(resolve => resolve()) }
@@ -989,4 +993,110 @@ test('rounds that follow at once on each other are forecast as each ends', async
   expect(await forecastIn($)).not.toBe(null)
   release()
   await next
+})
+
+/** Asks for a plan's approval, which the person gives (or not) after `ms`. */
+async function exitPlan($: Engine, clock: Clock, release: () => void, ms: number, plan = 'the plan') {
+  const asked = $.tool.call({ tool: 'ExitPlanMode', plan } as never)
+  await clock.advance(0)
+  await clock.advance(ms)
+  release()
+  return (await asked) as { context?: readonly string[] }
+}
+
+/** A paced turn that planned with a report, and had its plan approved 40 s after asking, a minute in. */
+async function approvedTurn($: Engine, on: On, store?: (on: On) => void) {
+  const turn = await pacedTurn($, on, store)
+  await report($, { left: [{ do: 'write the plan', size: 'm' }, MS.l] })
+  await turn.clock.advance(10_000)
+  const { context } = await exitPlan($, turn.clock, turn.release, 40_000)
+  return { ...turn, context }
+}
+
+test('an approved plan drops the estimate made while planning and asks for a new one', async ($, on) => {
+  const { clock, context } = await approvedTurn($, on)
+  expect(context?.length).toBe(1)
+  expect(context?.[0]).toContain(PROGRESS_TOOL)
+  await clock.advance(1_000)
+  const shown = await seen($, 'terminal')
+  expect(has(shown, /left/), 'no countdown until the new report').toBe(false)
+  expect(has(shown, /write the plan|rework the cache/i), 'nor the planning items').toBe(false)
+})
+
+test('the estimate after an approved plan is a first one: no re-plan, no wait for the approval in its pace', async ($, on) => {
+  const { clock } = await approvedTurn($, on)
+  await round($, 2)
+  await report($, { left: [MS.m, MS.s] })
+  await clock.advance(1_000)
+  const shown = await seen($, 'desktop')
+  // The pace is still 10 s a round: 5 rounds, 2 and the closing one.
+  expect(has(shown, /~1m 20s left/)).toBe(true)
+  expect(has(shown, /↑|\+\d+ items?|re-planned/)).toBe(false)
+})
+
+test("the summary holds an approved plan's estimate against the implementation alone, and says how long the planning was", async ($, on) => {
+  const { clock } = await approvedTurn($, on)
+  await report($, { left: [MS.m, MS.s] })
+  await clock.advance(65_000)
+  await $.turn.complete(done('t1', 125_000))
+  await clock.advance(2_000)
+  expect(has(await seen($, 'terminal', false, 120), /^estimated ~1m 20s( \([^)]*\))? · took 1m 05s after 1m 00s of planning$/)).toBe(true)
+})
+
+test('the log keeps the time the implementation took, not the planning', async ($, on) => {
+  const { store, lastRow } = loggingStore({ 'eta.version': 1 })
+  const { clock } = await approvedTurn($, on, store)
+  await report($, { left: [MS.m, MS.s] })
+  await clock.advance(65_000)
+  await $.turn.complete(done('t1', 125_000))
+  expect([lastRow()?.firstAtMs, lastRow()?.tookMs]).toEqual([0, 65_000])
+})
+
+test('work added after the approval is a re-plan of the new estimate', async ($, on) => {
+  const { clock } = await approvedTurn($, on)
+  await report($, { left: [MS.m, MS.s] })
+  await clock.advance(30_000)
+  await report($, { left: [MS.m, MS.s, MS.l] })
+  await clock.advance(30_000)
+  await $.turn.complete(done('t1', 120_000))
+  await clock.advance(2_000)
+  expect(has(await seen($, 'terminal', false, 160), /for 2 items · took 1m 00s after 1m 00s of planning · re-planned \(\+1\) → .* left at 30s$/)).toBe(true)
+})
+
+test('a plan turned down leaves the countdown as it was', async ($, on) => {
+  const { clock, release } = await pacedTurn($, on)
+  await report($, { left: [MS.m, MS.s] })
+  const { context } = await exitPlan($, clock, release, 1_000, 'turned down')
+  expect(context).toBe(undefined)
+  expect(has(await seen($, 'terminal'), /~1m 20s left/)).toBe(true)
+})
+
+test("a task list rewritten in the round after the approval is estimated once, when that round is over", async ($, on) => {
+  const { clock, release } = await pacedTurn($, on)
+  await $.tool.call({ tool: 'TodoWrite', todos })
+  await clock.advance(20_000)
+  await exitPlan($, clock, release, 40_000)
+  await clock.advance(1_000)
+  expect(has(await seen($, 'terminal'), /left/), 'still the planning list').toBe(false)
+  const steps = ['Parse', 'Store', 'Draw'].map((content, i) => ({ content, status: i === 0 ? ('in_progress' as const) : ('pending' as const), activeForm: content }))
+  await $.tool.call({ tool: 'TodoWrite', todos: steps.slice(0, 1) })
+  await $.tool.call({ tool: 'TodoWrite', todos: steps })
+  await round($, 2)
+  await clock.advance(1_000)
+  expect(has(await seen($, 'terminal'), /left/)).toBe(true)
+  await clock.advance(30_000)
+  await $.turn.complete(done('t1', 102_000))
+  await clock.advance(2_000)
+  const shown = await seen($, 'terminal', false, 160)
+  expect(has(shown, /of planning$/)).toBe(true)
+  expect(has(shown, /re-planned/)).toBe(false)
+})
+
+test('a subagent the planning started still holds the countdown after the approval', async ($, on) => {
+  const { clock, release } = await pacedTurn($, on)
+  await $.tool.call({ tool: 'Agent', description: 'Look around', prompt: 'Look.', subagent_type: 'general-purpose' })
+  await exitPlan($, clock, release, 10_000)
+  await report($, { left: [MS.m, MS.s] })
+  await clock.advance(1_000)
+  expect(has(await seen($, 'terminal'), /left/), 'a1 has no estimate yet').toBe(false)
 })

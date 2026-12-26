@@ -151,6 +151,18 @@ time     estimated ~2m for 3 items · took 17m 00s · re-planned 2× (+7 −1) �
 
 A plan change the first estimate already covered (one made before there was any estimate) is not counted. Without re-plans the line reads as it always has. The log the countdown checks itself against keeps the first estimate either way, since work that turns up later is part of what it learns to expect.
 
+### When a plan is approved
+
+Approving a plan (leaving plan mode through Claude's `ExitPlanMode`) does not end the turn, but the estimate until then was for the planning. So the countdown starts over instead of counting the implementation as work added: the planning's items, its first estimate and its re-plans are dropped, finished tasks leave the count, the bar empties, and Claude is asked for the steps left. A task list is estimated again once the round after the approval is over, since that round usually rewrites it. The clock, the counts and the cost still cover the whole turn.
+
+The summary's `time` row then holds the new estimate against the implementation alone, and says how long the turn had run before it, your reading of the plan included:
+
+```
+time     estimated ~5m for 6 items · took 7m 10s after 11m 20s of planning · re-planned (+1) → ~2m left at 4m 30s
+```
+
+The log keeps the implementation's time too, so planning does not teach the countdown to expect longer work. The round that waited for your approval is left out of the pace. A plan you turn down changes nothing, and neither does leaving plan mode with the keyboard, which no tool call tells the band about.
+
 It also checks itself against your past turns. Each turn's first estimate is kept beside what the turn took, and once 5 turns are on record, the last 50 correct the estimates that follow: the time left is scaled by how much longer (or shorter) turns took than first estimated, often because work turned up that the first list did not name, and the range is widened or narrowed until about 6 turns in 10 would have landed inside it. With few turns on record the correction counts for less, and within a turn it gives way to the turn's own items as they finish. It applies to the time left as a whole, not to each item's own estimate, and leaves a command's measured time as it is.
 
 There is no countdown before Claude has said what is left — a report or a task list — while a subagent the turn waits on has none (with two or more waited on, while none of them has one), once Claude reports nothing left yet keeps working, and once an item runs far past its range (twice its top) with no report for 12 rounds.

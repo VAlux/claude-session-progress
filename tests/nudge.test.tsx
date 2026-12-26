@@ -147,3 +147,15 @@ test('eta: off never reminds', { options: { eta: 'off' } }, async ($, on) => {
   await $.turn.start({ text: 'work', turnId: 't1' })
   expect((await contexts($, 7)).every(c => c === undefined)).toBe(true)
 })
+
+test('after a plan is approved the calls are counted anew, and the reminder may come once more', async ($, on) => {
+  engineBottom(on)
+  await $.turn.start({ text: 'plan it', turnId: 't1' })
+  await contexts($, 6)
+  const approved = (await $.tool.call({ tool: 'ExitPlanMode', plan: 'the plan' } as never)) as Ran
+  expect(approved.context?.length, 'the approval asks for a new report').toBe(1)
+  const seen = await contexts($, 6)
+  expect(seen.slice(0, 4)).toEqual([undefined, undefined, undefined, undefined])
+  expect(seen[4]?.[0]).toContain('Since the plan was approved, this turn has made 5 tool calls')
+  expect(seen[5]).toBe(undefined)
+})

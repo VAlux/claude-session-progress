@@ -134,15 +134,18 @@ function cyrb53(text: string): string {
 /** How the countdown keys a command — its run times, its rounds, a `run` item — by a hash of its normalized text, so the text is never stored. */
 export const commandKey = (command: string) => cyrb53(normalizeCommand(command))
 
-/** Each completed round's wall time (a model request and the tools it ran), leaving out rounds that ran a `run` item's command. */
+/** The tool that asks the person to approve a plan: its call lasts as long as they take to read it. */
+export const EXIT_PLAN_TOOL = 'ExitPlanMode'
+
+/** Each completed round's wall time (a model request and the tools it ran), leaving out rounds that ran a `run` item's command or waited on a plan's approval. */
 export function roundTimes(steps: readonly StepRecord[], calls: readonly CallRecord[], runs: ReadonlySet<string>): number[] {
   const out: number[] = []
   for (let i = 0; i + 1 < steps.length; i++) {
     const from = steps[i]!.startedAt
     const to = steps[i + 1]!.startedAt
     if (from === undefined || to === undefined || to <= from) continue
-    const ranRun = calls.some(c => c.command !== undefined && runs.has(c.command) && c.startedAt >= from && c.startedAt < to)
-    if (!ranRun) out.push(to - from)
+    const isLeftOut = (c: CallRecord) => (c.command !== undefined && runs.has(c.command)) || (c.tool === EXIT_PLAN_TOOL && c.agentId === undefined)
+    if (!calls.some(c => isLeftOut(c) && c.startedAt >= from && c.startedAt < to)) out.push(to - from)
   }
   return out
 }
@@ -284,6 +287,14 @@ export function freshEta(startedAt: number): EtaTurn {
     upUntil: null,
     pending: emptyPending(),
   }
+}
+
+/**
+ * A loop's countdown started over at `now`, its plan approved: the list, the first estimate, the re-plans, the forecast and the bar all go,
+ * since they were for the planning. What was learned on the way stays, to be stored at the turn's end.
+ */
+export function restarted(eta: EtaTurn, now: number, rounds: number, restart: { round: number; calls: number }): EtaTurn {
+  return { ...freshEta(now), runs: eta.runs, counted: eta.counted, pending: eta.pending, lastReportRound: rounds, restart }
 }
 
 const median = (rounds: readonly number[]) => quantile([...rounds].sort(byNumber), 0.5)

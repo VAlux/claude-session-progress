@@ -70,12 +70,14 @@ import {
   correction,
   emptyPending,
   estimate,
+  EXIT_PLAN_TOOL,
   freshEta,
   learnCommand,
   learnItem,
   learnOpenTop,
   learnTasks,
   paceOf,
+  restarted,
   runningSince,
   taskChange,
   tickEta,
@@ -87,7 +89,7 @@ import { calibrated } from './calibrate'
 import { costLeft, forecastKey, priorOf, sumLeft, withForecast } from './cost'
 import { flushHistory, loadHistory, logRowOf, seeded, type History, type LogRow, type Store } from './history'
 import { itemSample, roundSamples } from './samples'
-import { PROGRESS_SPEC, PROGRESS_TOOL, applyReport, etaLine, nudgeLine, parseReport, planChange, staleLine, workTasks } from './report'
+import { PROGRESS_SPEC, PROGRESS_TOOL, applyReport, etaLine, nudgeLine, parseReport, planApprovedLine, planChange, staleLine, workTasks } from './report'
 import { shellWrites } from './shell'
 
 const live = atom({ plugin: 'session-progress', key: 'live' } as const, null)
@@ -620,7 +622,8 @@ function refreshed(eta: EtaTurn, detail: Detail, loop: Loop, tasks: EtaInput['ta
     pace,
     work: learned.work,
     runningSince: runningSince(detail, learned.work),
-    tasks,
+    // Just after a plan's approval the task list is still the planning's: the next round may rewrite it, call by call.
+    tasks: rounds < (learned.restart?.round ?? 0) ? null : tasks,
     since: learned.since,
     sizes: history.sizes,
     commands: history.commands,
@@ -667,10 +670,9 @@ async function refreshEta($: Dollar, now: number) {
     ),
   )
   const l = await read($, live)
-  const turnStart = (await read($, etaTurn))?.startedAt
   // While the turn is live, a subagent an earlier turn started is not its to wait on; after it, the ones still running are what the wait is.
   const waitedOn = (await read($, agents))
-    .filter(run => run.dispatchedByMain && isRunning(run) && (l === null || turnStart === undefined || run.startedAt >= turnStart))
+    .filter(run => run.dispatchedByMain && isRunning(run) && (l === null || run.startedAt >= l.startedAt))
     .map(
       (run): Waited => ({
         id: run.id,
@@ -714,7 +716,31 @@ async function takeReport($: Dollar, agentId: string | undefined, input: Record<
 }
 
 /**
- * The reminder to report, the first time a turn reaches `NUDGE_AFTER_TOOLS` calls with no report or task list;
+ * Starts the band's progress over once the person approves a plan (asked for at `askedAt`): the turn goes on, but the estimate so far was
+ * for the planning, and the implementation is not work added to it. Finished tasks go too, as they do between turns. Returns what to tell Claude.
+ */
+async function startOver($: Dollar, askedAt: number): Promise<string | null> {
+  const now = await $.clock.now()
+  await update($, tasks, list => list.filter(t => t.status !== 'completed'))
+  // The bar starts from empty, with no span draining from where the planning left it.
+  scene.shown = 0
+  scene.jump = null
+  const l = await read($, live)
+  if (!config.eta || l === null) return null
+  const detail = detailOf(l)
+  // The round that asked is counted once it is over; the one after it is the first to know the plan was approved.
+  const round = l.steps + (underway.has(MAIN_LOOP) ? 1 : 0) + 1
+  await update($, etaTurn, eta =>
+    eta === null
+      ? eta
+      : restarted(learnOpenTop(eta, askedAt, paceOf(detail, eta.runs), history.sizes), now, l.steps, { round, calls: l.toolCalls }),
+  )
+  await refreshEta($, now)
+  return planApprovedLine()
+}
+
+/**
+ * The reminder to report, the first time a turn (or its work since a plan's approval) reaches `NUDGE_AFTER_TOOLS` calls with no report or task list;
  * or that a report may be out of date (`staleOf`). Marked in the same update that reads it, so calls that end together remind once.
  */
 async function nudgeOf($: Dollar): Promise<string | null> {
@@ -722,7 +748,8 @@ async function nudgeOf($: Dollar): Promise<string | null> {
   const l = await read($, live)
   const stale = await staleOf($, l?.steps ?? 0)
   if (stale !== null) return stale
-  const calls = l?.toolCalls ?? 0
+  const restart = (await read($, etaTurn))?.restart
+  const calls = (l?.toolCalls ?? 0) - (restart?.calls ?? 0)
   if (calls < NUDGE_AFTER_TOOLS) return null
   if ((await read($, tasks)).length > 0) return null
   let isDue = false
@@ -731,7 +758,7 @@ async function nudgeOf($: Dollar): Promise<string | null> {
     isDue = true
     return { ...eta, nudged: true }
   })
-  return isDue ? nudgeLine(calls) : null
+  return isDue ? nudgeLine(calls, restart !== undefined) : null
 }
 
 /**
@@ -1290,7 +1317,8 @@ export const register: Register = (on, options) => {
       await markReport($, undefined, ended)
     }
     if (!isSub && ran.deny === undefined) {
-      const nudge = await nudgeOf($)
+      const isApproved = String(e.tool) === EXIT_PLAN_TOOL && !failed
+      const nudge = isApproved ? await startOver($, now) : await nudgeOf($)
       if (nudge !== null) return { ...ran, context: [...(ran.context ?? []), nudge] }
     }
 
@@ -1346,6 +1374,9 @@ export const register: Register = (on, options) => {
     const eta = config.eta ? await read($, etaTurn) : null
     // The first estimate against what followed, for a turn that answered with nothing left running.
     const first = e.reason === 'answer' && waiting === 0 ? (eta?.first ?? null) : null
+    // After a plan's approval the estimate is the implementation's, and so is the time it is held against.
+    const approvedAt = eta?.restart === undefined ? null : eta.startedAt
+    const workedMs = approvedAt === null ? e.durationMs : (await $.clock.now()) - approvedAt
     const verdict =
       first === null
         ? null
@@ -1354,10 +1385,11 @@ export const register: Register = (on, options) => {
             estimatedMs: first.ms,
             lowMs: first.lowMs,
             highMs: first.highMs,
-            tookMs: Math.max(0, e.durationMs - first.atMs),
+            tookMs: Math.max(0, workedMs - first.atMs),
             source: first.source,
             ...(first.items === undefined ? {} : { items: first.items }),
             ...(eta?.replanned === undefined ? {} : { replanned: eta.replanned }),
+            ...(approvedAt === null || l === null ? {} : { plannedMs: approvedAt - l.startedAt }),
             ...(eta?.firstCost === undefined || l === null ? {} : { cost: { ...eta.firstCost, tookUsd: l.cost ?? 0, agentsUsd: l.agentCost ?? 0 } }),
           }
     if (l !== null) {

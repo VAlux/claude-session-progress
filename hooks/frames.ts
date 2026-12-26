@@ -341,12 +341,13 @@ export function planNote(change: { added: number; dropped: number } | null, unit
 
 /**
  * The summary's `⏱` line: the whole turn's time as first estimated against what it took, the time before that estimate counted on both
- * sides. After re-plans it also says what the first estimate was for, what the plan changes added and dropped, and the last estimate.
+ * sides. After a plan's approval the times are the implementation's, and it says how long came before. After re-plans it also says what
+ * the first estimate was for, what the plan changes added and dropped, and the last estimate.
  */
 export function accuracyLine(eta: SummaryEta): string {
   const first = { ms: eta.atMs + eta.estimatedMs, lowMs: eta.atMs + eta.lowMs, highMs: eta.atMs + eta.highMs }
   const head = `⏱ estimated ${etaValue(first.ms)}${etaRange(first) ?? ''}`
-  const took = `took ${duration(eta.atMs + eta.tookMs)}`
+  const took = `took ${duration(eta.atMs + eta.tookMs)}${eta.plannedMs === undefined ? '' : ` after ${duration(eta.plannedMs)} of planning`}`
   const re = eta.replanned
   if (re === undefined) return `${head} · ${took}`
   const unit = eta.source === 'tasks' ? 'task' : eta.source === 'plan' ? 'step' : 'item'
